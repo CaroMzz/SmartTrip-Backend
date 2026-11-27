@@ -13,7 +13,7 @@ npm run db:inspect
 npm start
 ```
 
-El comando de inspección es de solo lectura. `npm run db:migrate` aplica cambios al esquema; revisá `scripts/migrateDatabase.js` y asegurate de tener una copia de seguridad antes de ejecutarlo.
+El comando de inspección es de solo lectura. `npm run db:migrate` aplica cambios al esquema, migra el detalle de los itinerarios a sus tablas relacionales y elimina la columna duplicada `detalle_json`; revisá `scripts/migrateDatabase.js` y asegurate de tener una copia de seguridad antes de ejecutarlo.
 
 | Variable | Uso | Valor por defecto |
 | --- | --- | --- |
@@ -25,16 +25,26 @@ El comando de inspección es de solo lectura. `npm run db:migrate` aplica cambio
 | `SESSION_TTL_MS` | Vigencia de la sesión en milisegundos | `28800000` (8 h) |
 | `PRINT_VERIFICATION_TOKENS` | Muestra el token de verificación en consola solo en desarrollo | `false` |
 | `RETURN_VERIFICATION_TOKENS` | Devuelve el token HTTP solo en desarrollo local | `false` |
+| `BREVO_API_KEY` | Clave de Brevo para mandar los emails por HTTPS (se usa antes que SMTP; necesita también `SMTP_FROM`) | Sin configurar |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Datos SMTP para los emails de verificación | Sin configurar |
+| `ORS_API_KEY` | Clave de OpenRouteService para calcular la distancia real de los viajes en auto; sin ella se usa una aproximación | Sin configurar |
 | `FRONTEND_URL`, `EMAIL_VERIFICATION_PATH` | URL y ruta de confirmación del frontend | `http://localhost:5173`, `/confirmar-correo` |
 
 Iniciá el backend con `npm start`. Los valores numéricos deben ser enteros positivos y la opción para imprimir tokens acepta `true` o `false`.
 
+## Pruebas automáticas
+
+```bash
+npm test
+```
+
+Las pruebas están en la carpeta `test/` y usan el sistema de pruebas incorporado en Node.js, así que no requieren instalar nada. No se conectan a Supabase ni a servicios externos: reemplazan la base de datos y OpenRouteService por versiones en memoria, de modo que se pueden ejecutar sin `.env` y sin riesgo para los datos. Cubren las prioridades, el registro, la confirmación de correo, el inicio de sesión, la validación de viajes, los transportes disponibles según las ciudades y la generación de itinerarios.
+
 ## Autenticación y persistencia
 
-El flujo permite registro, inicio de sesión, confirmación de correo, actualización del perfil, cambio de contraseña y cierre de sesión. Usuarios, verificaciones, sesiones, viajes e itinerarios se guardan en PostgreSQL, en el esquema `smarttrip`; no se pierden al reiniciar el proceso del backend. La conexión es obligatoria y se configura mediante `DATABASE_URL`.
+El flujo permite registro, inicio de sesión, confirmación de correo, actualización del perfil, cambio de contraseña y cierre de sesión. Usuarios, verificaciones, sesiones, viajes e itinerarios se guardan en PostgreSQL, en el esquema `smarttrip`. Los itinerarios se reconstruyen desde sus tablas relacionales; no se guarda una copia completa en JSON. La conexión es obligatoria y se configura mediante `DATABASE_URL`.
 
-El correo de verificación se envía cuando SMTP está configurado. En desarrollo local, si SMTP no está configurado, las cuentas se marcan como verificadas para permitir probar la aplicación. `PRINT_VERIFICATION_TOKENS` y `RETURN_VERIFICATION_TOKENS` son opciones de desarrollo y no deben activarse en un entorno publicado.
+El correo de verificación se envía por la API de Brevo si están configuradas `BREVO_API_KEY` y `SMTP_FROM`, o por SMTP si están configuradas las variables `SMTP_*`. Si no hay ninguno configurado, la cuenta se crea igual pero queda sin verificar y no puede iniciar sesión hasta confirmar el correo. Para probar localmente sin envío de correos, usá `PRINT_VERIFICATION_TOKENS` o `RETURN_VERIFICATION_TOKENS` para obtener el token y confirmalo con `POST /usuarios/confirmar-correo`. `PRINT_VERIFICATION_TOKENS` y `RETURN_VERIFICATION_TOKENS` son opciones de desarrollo y no deben activarse en un entorno publicado.
 
 Para mostrar el token de confirmación localmente en la consola del servidor, cambiá `PRINT_VERIFICATION_TOKENS` a `true` en `.env` o habilitá la variable solo durante la ejecución. En PowerShell:
 
@@ -98,6 +108,6 @@ Para desarrollo local, si quieres que el navegador reciba el token directamente,
 
 ## API de viajes y destinos
 
-Los endpoints para perfil, viajes, alternativas, recorrido, calendario, presupuesto y destinos están documentados en [`docs/API-VIAJES.md`](docs/API-VIAJES.md). El backend persiste esos datos en PostgreSQL. La búsqueda de ciudades necesita `GEODB_RAPIDAPI_KEY`; las rutas en auto usan OpenRouteService cuando se configura `ORS_API_KEY` y, si no está disponible, recurren a una aproximación geográfica.
+Los endpoints para perfil, viajes, alternativas, recorrido, calendario, presupuesto y destinos están documentados en [`docs/API-VIAJES.md`](docs/API-VIAJES.md). El backend persiste esos datos en PostgreSQL. La búsqueda de países y ciudades usa el catálogo local de SmartTrip (60 ciudades en 30 países) y no necesita claves externas. Qué transportes se pueden elegir en cada viaje lo decide una tabla fija de zonas unidas por tierra, en `services/transportes.js`: si el viaje mezcla ciudades que no se unen por tierra (por ejemplo, Tokio y Madrid), solo se ofrece avión. Para auto, OpenRouteService calcula la distancia real cuando `ORS_API_KEY` está configurada; si no está o no responde, se usa una aproximación geográfica. Tren y avión no usan servicios externos: sus distancias se aproximan entre coordenadas.
 
 La configuración de Render está en [`render.yaml`](render.yaml). El despliegue todavía requiere cargar allí las variables secretas y configurar `CORS_ORIGINS` y `FRONTEND_URL` con la URL real del frontend.

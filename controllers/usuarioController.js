@@ -56,7 +56,7 @@ const registrarUsuario = async (req, res) => {
             console.info(`[DESARROLLO] Token de confirmación para ${usuario.correo}: ${token}`);
         }
 
-        // Sin SMTP fuera de producción, el servicio deja la cuenta verificada para poder probar la app.
+        // La cuenta queda sin verificar hasta que se confirme el correo con el token.
         const cuentaVerificada = Boolean(usuario.correo_verificado_en);
         const respuesta = {
             mensaje: cuentaVerificada

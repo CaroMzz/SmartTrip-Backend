@@ -5,6 +5,7 @@ const AppError = require("./appError");
 const routingService = require("./routingService");
 const catalogoDestinos = require("./catalogoDestinos");
 const prioridadesUsuario = require("./prioridades");
+const transportes = require("./transportes");
 
 // Con hasta esta cantidad de ciudades se evalúan todos los órdenes posibles (7! = 5040).
 const MAX_CIUDADES_PERMUTACION = 7;
@@ -295,9 +296,12 @@ const construirCalendario = (viaje, candidato) => {
 
 const crearAlternativa = async (viaje, candidato, tipo, titulo, limites) => {
     const transporte = viaje.transportePreferido;
-    const rutaReal = transporte === "auto" ? await routingService.obtenerRutaEnAuto(candidato.orden) : null;
-    // OpenRouteService traza el recorrido ciudad por ciudad; su relación con la aproximación
-    // geográfica se aplica a todos los tramos (incluidas las excursiones de ida y vuelta).
+    // Si el auto es posible lo decide la tabla de zonas (services/transportes.js), antes de llegar acá.
+    // OpenRouteService solo aporta la distancia y la línea reales; si no responde, si no tiene clave
+    // o si el recorrido supera su límite, se usa la aproximación geográfica.
+    const rutaReal = transporte === "auto"
+        ? (await routingService.consultarRutaEnAuto(candidato.orden)).ruta
+        : null;
     const aproximadoKm = longitudRecorrido(candidato.orden) * AJUSTES_TRANSPORTE.auto.factor;
     const usarRutaReal = rutaReal && aproximadoKm > 0;
     const tramos = candidato.tramos.map((tramo) => usarRutaReal ? {
@@ -380,6 +384,8 @@ const generar = async (usuarioId, viajeId) => {
     if (!viaje.presupuestoTotal || !viaje.transportePreferido) {
         throw new AppError(409, "Completá el presupuesto y el transporte antes de generar alternativas");
     }
+    const { transportes: posibles, aviso } = transportes.disponibles(viaje.ciudades, viaje.paises);
+    if (!posibles.includes(viaje.transportePreferido)) throw new AppError(422, aviso);
     if ((viaje.moneda || "USD") !== "USD") {
         throw new AppError(422, "Las estimaciones actuales están disponibles solo en USD");
     }

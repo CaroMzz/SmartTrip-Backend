@@ -2,6 +2,7 @@ const repository = require("../repositories/viajeRepository");
 const AppError = require("./appError");
 const catalogoDestinos = require("./catalogoDestinos");
 const prioridades = require("./prioridades");
+const transportes = require("./transportes");
 
 // Acepta cada país como texto ("Peru") o como el objeto del autocompletado ({ nombre, codigo }).
 const nombresDePaises = (paises) => Array.isArray(paises)
@@ -152,6 +153,7 @@ const datosViaje = (datos, base = {}) => {
 const vistaPublica = (viaje) => {
     const ultimoDia = new Date(`${viaje.fechaInicio}T00:00:00.000Z`);
     ultimoDia.setUTCDate(ultimoDia.getUTCDate() + viaje.duracionDias - 1);
+    const disponibles = transportes.disponibles(viaje.ciudades, viaje.paises);
     return {
         id: viaje.id,
         nombre: viaje.nombre,
@@ -164,6 +166,9 @@ const vistaPublica = (viaje) => {
         presupuestoTotal: viaje.presupuestoTotal ?? null,
         moneda: viaje.moneda || "USD",
         transportePreferido: viaje.transportePreferido || null,
+        // Opciones que el frontend puede mostrar; si solo queda avión, avisoTransporte explica por qué.
+        transportesDisponibles: disponibles.transportes,
+        avisoTransporte: disponibles.aviso,
         prioridades: viaje.prioridades || { ...prioridades.POR_DEFECTO },
         estado: viaje.estado,
         itinerarios: viaje.itinerarios || [],
@@ -188,6 +193,19 @@ const validarCamposPermitidos = (datos, campos) => {
     if (!Object.keys(datos).length) throw new AppError(400, "Indicá al menos un campo para guardar");
 };
 
+// El transporte tiene que poder unir todas las ciudades del viaje (por ejemplo, no hay auto
+// entre Tokio y Madrid). Si el usuario lo elige en este pedido, se rechaza; si venía guardado
+// de antes y dejó de servir porque cambiaron las ciudades, se borra para que lo vuelva a elegir.
+const controlarTransporte = (viaje, datos) => {
+    if (!viaje.transportePreferido) return viaje;
+    const { transportes: posibles, aviso } = transportes.disponibles(viaje.ciudades, viaje.paises);
+    if (posibles.includes(viaje.transportePreferido)) return viaje;
+    if (Object.hasOwn(datos, "transportePreferido")) {
+        throw new AppError(422, aviso, { transportePreferido: aviso });
+    }
+    return { ...viaje, transportePreferido: null };
+};
+
 const listar = async (usuarioId) => (await repository.listarPorUsuario(usuarioId)).map((viaje) => {
     const vista = vistaPublica(viaje);
     delete vista.itinerarios;
@@ -209,7 +227,7 @@ const crear = async (usuarioId, datos) => {
         "nombre", "paises", "ciudadesObligatorias", "fechaInicio", "duracionDias",
         "cantidadPersonas", "presupuestoTotal", "moneda", "transportePreferido", "prioridades"
     ]);
-    const normalizados = solicitar(datosViaje(datos), 400);
+    const normalizados = controlarTransporte(solicitar(datosViaje(datos), 400), datos);
     const ahora = new Date().toISOString();
     const viaje = await repository.crear({
         ...normalizados,
@@ -230,7 +248,7 @@ const actualizar = async (usuarioId, viajeId, datos) => {
         "nombre", "paises", "ciudadesObligatorias", "fechaInicio", "duracionDias",
         "cantidadPersonas", "presupuestoTotal", "moneda", "transportePreferido", "prioridades"
     ]);
-    const normalizados = solicitar(datosViaje(datos, actual), 400);
+    const normalizados = controlarTransporte(solicitar(datosViaje(datos, actual), 400), datos);
     const actualizado = await repository.guardar({
         ...actual,
         ...normalizados,
@@ -251,7 +269,7 @@ const configurar = async (usuarioId, viajeId, datos) => {
         throw new AppError(400, "La configuración contiene campos no permitidos");
     }
     if (!Object.keys(filtrados).length) throw new AppError(400, "Indicá al menos una preferencia para guardar");
-    const normalizados = solicitar(datosViaje(filtrados, actual), 400);
+    const normalizados = controlarTransporte(solicitar(datosViaje(filtrados, actual), 400), filtrados);
     const actualizado = await repository.guardar({
         ...actual,
         ...normalizados,

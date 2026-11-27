@@ -45,6 +45,21 @@ Ejemplo para el segundo paso:
 
 Las prioridades deben sumar 100. Los transportes aceptados son `tren`, `avion` y `auto`.
 
+### Transportes disponibles según las ciudades
+
+Cada viaje devuelto por la API incluye `transportesDisponibles` y `avisoTransporte`:
+
+```json
+{
+  "transportesDisponibles": ["avion"],
+  "avisoTransporte": "Madrid y Tokio no están unidas por tierra, así que este viaje solo se puede hacer en avión."
+}
+```
+
+Si todas las ciudades están unidas por tierra, la lista es `["tren", "avion", "auto"]` y el aviso es `null`. El frontend debe mostrar solo los transportes de la lista y, si hay aviso, mostrarlo. La decisión sale de una tabla fija de zonas en `services/transportes.js` (por ejemplo, un viaje solo por Japón permite auto, pero Japón con España no). No depende de la distancia ni de servicios externos.
+
+Elegir un transporte que no está en la lista, al crear, editar o configurar el viaje, devuelve `422` con el aviso en `mensaje` y en `errores.transportePreferido`. Si al editar las ciudades el transporte guardado deja de ser posible, se borra (`transportePreferido: null`) y hay que volver a elegirlo.
+
 ## Itinerarios, mapa, calendario y presupuesto
 
 | Acción | Método y ruta | Respuesta |
@@ -62,7 +77,7 @@ Para elegir una alternativa:
 { "itinerarioId": "id-devuelto-por-generar" }
 ```
 
-Las distancias de tren y avión se aproximan entre coordenadas. Para auto, OpenRouteService ofrece geometría vial cuando `ORS_API_KEY` está configurada; sin ella, se devuelve una línea aproximada. Los costos salen de tasas configurables en `.env.example`. La respuesta los marca como estimaciones; no incluye tarifas ni disponibilidad en vivo. Por ahora las estimaciones solo aceptan USD. Editar un viaje invalida sus alternativas anteriores.
+Las distancias de tren y avión se aproximan entre coordenadas. Para auto, la distancia, el tiempo y la línea del mapa siguen la ruta vial de OpenRouteService cuando `ORS_API_KEY` está configurada; si falta la clave, si el servicio no responde o si el recorrido supera su límite, se usa la aproximación geográfica. El campo `metodoRuta` de cada alternativa indica cuál se usó (`openrouteservice` o `aproximacion_geografica`). Generar alternativas con un transporte que no está en `transportesDisponibles` devuelve `422`. Los costos salen de tasas configurables en `.env.example`. La respuesta los marca como estimaciones; no incluye tarifas ni disponibilidad en vivo. Por ahora las estimaciones solo aceptan USD. Editar un viaje invalida sus alternativas anteriores.
 
 ## Destinos
 
@@ -72,9 +87,9 @@ Las distancias de tren y avión se aproximan entre coordenadas. Para auto, OpenR
 | Buscar ciudades por prefijo | `GET /destinos/buscar?q=Bar&paises=ES` | `{ "resultados": [] }` |
 | Ver detalles y artículos relacionados | `GET /destinos/:id?nombre=Barcelona&pais=España` | `{ "destino": {} }` |
 
-La búsqueda usa GeoDB Cities. El detalle consulta artículos de Wikipedia y, cuando hay un identificador Wikidata asociado, devuelve atractivos con coordenadas. La respuesta incluye enlaces de origen; el frontend debe mantenerlos visibles al mostrar contenido de terceros.
+La búsqueda usa el catálogo local de SmartTrip (60 ciudades en 30 países). El detalle de una ciudad del catálogo (id `local-...`) muestra la ficha que carga el batch geográfico desde Wikipedia y Wikidata; si la ciudad todavía no se procesó, se consulta en el momento. La respuesta incluye enlaces de origen; el frontend debe mantenerlos visibles al mostrar contenido de terceros.
 
-La búsqueda requiere configurar `GEODB_RAPIDAPI_KEY`. Las búsquedas repetidas se guardan en caché durante 15 minutos. El detalle puede incluir artículos de Wikipedia y enlaces a la fuente.
+La búsqueda no necesita claves externas. Los detalles consultados se guardan en caché durante 15 minutos. El detalle puede incluir artículos de Wikipedia y enlaces a la fuente.
 
 El detalle combina artículos de Wikipedia con atractivos y coordenadas de Wikidata. Las fotos aparecen cuando `UNSPLASH_ACCESS_KEY` está configurada; el frontend debe mostrar la atribución `Foto de … en Unsplash`, enlazar al fotógrafo y a Unsplash con las URL devueltas y cargar la URL de la imagen sin descargarla ni volver a alojarla.
 
@@ -101,4 +116,4 @@ El reenvio recibe `{ "email": "ana@example.com" }` y responde igual si la cuenta
 
 ## Estado de persistencia
 
-Los repositorios de usuarios y viajes guardan usuarios, sesiones, viajes, alternativas y calendarios en PostgreSQL, en el esquema `smarttrip`. La conexión requiere `DATABASE_URL`. `npm run db:inspect` consulta tablas y columnas sin modificarlas; `npm run db:migrate` aplica cambios al esquema y debe revisarse antes de ejecutarse.
+Los repositorios de usuarios y viajes guardan usuarios, sesiones, viajes, alternativas y calendarios en PostgreSQL, en el esquema `smarttrip`. Los itinerarios se reconstruyen desde tablas relacionales; no se guarda una copia completa en JSON. La conexión requiere `DATABASE_URL`. `npm run db:inspect` consulta tablas y columnas sin modificarlas; `npm run db:migrate` migra el contenido existente de `detalle_json` a las tablas y columnas relacionales, valida la migración y elimina la columna duplicada.

@@ -36,7 +36,7 @@ Todas las rutas reciben JSON. En `fetch`, incluir `Content-Type: application/jso
 | Iniciar sesión | `POST /usuarios/login` | `{ "email": "ana@example.com", "contraseña": "frase de al menos 15 caracteres" }` | `200`: `{ mensaje, token, tipo: "Bearer", usuario }` |
 | Consultar sesión | `GET /usuarios/me` | Sin cuerpo | `200`: `{ usuario }` |
 
-Para `/usuarios/me`, mandar `Authorization: Bearer <token>` con el token obtenido en login. El token de sesión dura 8 horas por defecto y se pierde si se reinicia el backend.
+Para `/usuarios/me`, mandar `Authorization: Bearer <token>` con el token obtenido en login. El token de sesión dura 8 horas por defecto y se guarda en la base de datos, así que sigue valiendo aunque se reinicie el backend.
 
 Los errores responden JSON con `mensaje`; por ejemplo, credenciales incorrectas devuelven `401`, correo no confirmado `403` y correo ya registrado `409`. El registro exige contraseña de al menos 15 caracteres y no más de 72 bytes UTF-8.
 
@@ -125,7 +125,7 @@ Para probar confirmación local, el backend puede imprimir el token en su consol
 2. Frontend: definir `VITE_API_URL` (o `REACT_APP_API_URL`) en `.env.local` y arrancar React.
 3. Hacer registro, confirmar correo usando el token de desarrollo e iniciar sesión.
 
-El almacenamiento de usuarios y sesiones del backend actual es temporal y en memoria; se borra al reiniciar el proceso.
+Usuarios, sesiones, viajes e itinerarios se guardan en PostgreSQL (Supabase); no se borran al reiniciar el backend.
 
 ## Recibir el token directamente en React (desarrollo local)
 
