@@ -116,7 +116,7 @@ const migrar = async () => {
                 detalle.atribucionMapa || null, detalle.esEstimacion !== false]);
 
             const destinos = await cliente.query(`
-                SELECT id, orden FROM smarttrip.itinerario_destino
+                SELECT "FK_destino_id" AS id, orden FROM smarttrip.itinerario_destino
                 WHERE "FK_itinerario_id" = $1 ORDER BY orden
             `, [id]);
             const destinoPorOrden = new Map(destinos.rows.map((destino) => [Number(destino.orden), destino.id]));
