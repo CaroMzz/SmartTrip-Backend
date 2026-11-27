@@ -38,7 +38,12 @@ Iniciá el backend con `npm start`. Los valores numéricos deben ser enteros pos
 npm test
 ```
 
-Las pruebas están en la carpeta `test/` y usan el sistema de pruebas incorporado en Node.js, así que no requieren instalar nada. No se conectan a Supabase ni a servicios externos: reemplazan la base de datos y OpenRouteService por versiones en memoria, de modo que se pueden ejecutar sin `.env` y sin riesgo para los datos. Cubren las prioridades, el registro, la confirmación de correo, el inicio de sesión, la validación de viajes, los transportes disponibles según las ciudades y la generación de itinerarios.
+`npm test` ejecuta dos grupos de pruebas, uno después del otro:
+
+- La suite de Jest, en `__tests__/` (`npm run test:jest` para correr solo esta).
+- Las pruebas de `test/`, que usan el sistema de pruebas incorporado en Node.js (`npm run test:node` para correr solo estas).
+
+Ninguna se conecta a Supabase ni a servicios externos: reemplazan la base de datos y los servicios externos por versiones de prueba, así que se pueden ejecutar sin `.env`, sin conexión a internet y sin riesgo para los datos. Antes de la primera ejecución hay que correr `npm install` para instalar Jest.
 
 ## Autenticación y persistencia
 
@@ -108,6 +113,6 @@ Para desarrollo local, si quieres que el navegador reciba el token directamente,
 
 ## API de viajes y destinos
 
-Los endpoints para perfil, viajes, alternativas, recorrido, calendario, presupuesto y destinos están documentados en [`docs/API-VIAJES.md`](docs/API-VIAJES.md). El backend persiste esos datos en PostgreSQL. La búsqueda de países y ciudades usa el catálogo local de SmartTrip (60 ciudades en 30 países) y no necesita claves externas. Qué transportes se pueden elegir en cada viaje lo decide una tabla fija de zonas unidas por tierra, en `services/transportes.js`: si el viaje mezcla ciudades que no se unen por tierra (por ejemplo, Tokio y Madrid), solo se ofrece avión. Para auto, OpenRouteService calcula la distancia real cuando `ORS_API_KEY` está configurada; si no está o no responde, se usa una aproximación geográfica. Tren y avión no usan servicios externos: sus distancias se aproximan entre coordenadas.
+Los endpoints para perfil, viajes, alternativas, recorrido, calendario, presupuesto y destinos están documentados en [`docs/API-VIAJES.md`](docs/API-VIAJES.md). El backend persiste esos datos en PostgreSQL. La búsqueda de ciudades usa el catálogo local y la completa con Photon (OpenStreetMap, sin clave); los ids de GeoDB necesitan `GEODB_RAPIDAPI_KEY`. Qué transportes se pueden elegir en cada viaje lo decide una tabla fija de zonas unidas por tierra, en `services/zonasTerrestres.js`: si el viaje mezcla ciudades que no se unen por tierra (por ejemplo, Tokio y Madrid), solo se ofrece avión. Las rutas en auto usan OpenRouteService cuando se configura `ORS_API_KEY` y, si no está disponible, recurren a una aproximación geográfica. Tren y avión no usan servicios externos: sus distancias se aproximan entre coordenadas.
 
 La configuración de Render está en [`render.yaml`](render.yaml). El despliegue todavía requiere cargar allí las variables secretas y configurar `CORS_ORIGINS` y `FRONTEND_URL` con la URL real del frontend.

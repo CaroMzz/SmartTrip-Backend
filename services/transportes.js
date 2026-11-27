@@ -1,61 +1,45 @@
-// Qué transportes se pueden usar en un viaje según si sus ciudades están unidas por tierra.
-//
-// Cada ciudad pertenece a una "zona": un territorio donde se puede ir de una ciudad a otra
-// en auto o en tren. Si todas las ciudades del viaje están en la misma zona, se ofrecen los
-// tres transportes; si el viaje mezcla zonas (por ejemplo Tokio y Madrid), solo avión.
-//
-// Es una lista curada por el equipo para los países del catálogo. Tiene en cuenta mares,
-// fronteras cerradas y tramos sin ruta, no la distancia. Para cambiar un caso, editá estas tablas.
-const catalogo = require("./catalogoDestinos");
+// Medios de transporte admitidos (RF08). Para agregar uno nuevo alcanza con sumar una entrada acá y
+// su fila activa en smarttrip.transporte: las validaciones, Swagger, el cálculo de itinerarios y
+// GET /opciones leen este módulo.
+const config = require("../config");
 
-const TODOS = Object.freeze(["tren", "avion", "auto"]);
-const SOLO_AVION = Object.freeze(["avion"]);
+const tasas = config.costosReferenciales;
 
-const ZONA_POR_PAIS = Object.freeze({
-    // Europa continental. Reino Unido se une por el Eurotúnel y Turquía por los puentes de Estambul.
-    FR: "europa", ES: "europa", PT: "europa", IT: "europa", DE: "europa", AT: "europa",
-    CH: "europa", NL: "europa", CZ: "europa", GR: "europa", TR: "europa", GB: "europa",
-    // América del Norte. Colombia queda aparte: el Tapón del Darién no tiene ruta.
-    US: "norteamerica", CA: "norteamerica", MX: "norteamerica",
-    // América del Sur.
-    AR: "sudamerica", BR: "sudamerica", PE: "sudamerica", CO: "sudamerica",
-    // Sudeste asiático: Bangkok y Kuala Lumpur se unen por ruta y tren (Penang tiene puente).
-    TH: "sudeste_asiatico", MY: "sudeste_asiatico",
-    // Países separados del resto por mar, desierto o fronteras cerradas.
-    IN: "india", AE: "emiratos", EG: "egipto", MA: "marruecos", ZA: "sudafrica",
-    JP: "japon", KR: "corea_del_sur", AU: "australia", ID: "indonesia"
+const TRANSPORTES = Object.freeze({
+    tren: {
+        etiqueta: "Tren",
+        // Relación entre la distancia real y la línea recta, velocidad media (km/h) y demora fija por traslado.
+        factor: 1.1,
+        velocidad: 110,
+        horasPorTraslado: 0.35,
+        excursiones: true,
+        costo: (distanciaKm, personas) => distanciaKm * personas * tasas.trenPorPersonaKmUsd
+    },
+    avion: {
+        etiqueta: "Avión",
+        factor: 1.05,
+        velocidad: 700,
+        horasPorTraslado: 2.5,
+        // Las excursiones de día no aplican a vuelos.
+        excursiones: false,
+        costo: (distanciaKm, personas) => distanciaKm * personas * tasas.avionPorPersonaKmUsd
+    },
+    auto: {
+        etiqueta: "Auto",
+        factor: 1.25,
+        velocidad: 75,
+        horasPorTraslado: 0.2,
+        excursiones: true,
+        costo: (distanciaKm) => distanciaKm * tasas.autoPorKmUsd
+    }
 });
 
-// Ciudades en una isla distinta del resto de su país. Clave: "código de país|nombre normalizado".
-const ZONA_POR_CIUDAD = Object.freeze({
-    "GR|fira santorini": "isla_santorini",
-    "ID|denpasar bali": "isla_bali",
-    "ID|yogyakarta": "isla_java"
-});
+const TIPOS = Object.freeze(Object.keys(TRANSPORTES));
 
-// Devuelve la zona de una ciudad, o null si no se puede saber (país fuera del catálogo).
-const zonaDe = (ciudad, paisesDelViaje = []) => {
-    const nombrePais = ciudad.pais || (paisesDelViaje.length === 1 ? paisesDelViaje[0] : null);
-    const catalogada = catalogo.buscarCiudad(ciudad.nombre, nombrePais);
-    const codigo = catalogada?.codigoPais || (nombrePais ? catalogo.obtenerPais(nombrePais)?.codigo : null);
-    if (!codigo) return null;
-    const nombre = catalogo.normalizar(catalogada?.nombre || ciudad.nombre);
-    return ZONA_POR_CIUDAD[`${codigo}|${nombre}`] || ZONA_POR_PAIS[codigo] || `pais_${codigo}`;
-};
+const esValido = (tipo) => TIPOS.includes(tipo);
 
-// { transportes: [...], aviso: texto o null } para la lista de ciudades de un viaje.
-const disponibles = (ciudades = [], paisesDelViaje = []) => {
-    const conZona = ciudades
-        .map((ciudad) => ({ ciudad, zona: zonaDe(ciudad, paisesDelViaje) }))
-        .filter((item) => item.zona !== null);
-    const primera = conZona[0];
-    const separada = conZona.find((item) => item.zona !== primera?.zona);
-    if (!separada) return { transportes: [...TODOS], aviso: null };
-    return {
-        transportes: [...SOLO_AVION],
-        aviso: `${primera.ciudad.nombre} y ${separada.ciudad.nombre} no están unidas por tierra, `
-            + "así que este viaje solo se puede hacer en avión."
-    };
-};
+const MENSAJE_INVALIDO = `El transporte debe ser ${TIPOS.slice(0, -1).join(", ")} o ${TIPOS.at(-1)}`;
 
-module.exports = { disponibles, zonaDe, ZONA_POR_PAIS, ZONA_POR_CIUDAD };
+const opciones = () => TIPOS.map((tipo) => ({ tipo, etiqueta: TRANSPORTES[tipo].etiqueta }));
+
+module.exports = { TRANSPORTES, TIPOS, esValido, MENSAJE_INVALIDO, opciones };

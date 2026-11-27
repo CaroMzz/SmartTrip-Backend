@@ -21,7 +21,7 @@ const viajeDePrueba = (cambios = {}) => ({
         ciudad("Barcelona", "Espana", 41.3851, 2.1734),
         ciudad("Paris", "Francia", 48.8566, 2.3522)
     ],
-    fechaInicio: "2026-10-12",
+    fechaInicio: "2030-10-12",
     duracionDias: 10,
     cantidadPersonas: 2,
     presupuestoTotal: 3000,
@@ -57,8 +57,8 @@ test("cada alternativa visita todas las ciudades obligatorias", async () => {
 test("el calendario tiene un día por cada día del viaje, con fechas seguidas", async () => {
     for (const alternativa of await itinerarioService.generar("1", "1")) {
         assert.equal(alternativa.calendario.length, 10);
-        assert.equal(alternativa.calendario[0].fecha, "2026-10-12");
-        assert.equal(alternativa.calendario.at(-1).fecha, "2026-10-21");
+        assert.equal(alternativa.calendario[0].fecha, "2030-10-12");
+        assert.equal(alternativa.calendario.at(-1).fecha, "2030-10-21");
         const diasPorCiudad = alternativa.ciudades.map((item) => item.dias);
         assert.equal(diasPorCiudad.reduce((suma, dias) => suma + dias, 0), 10);
         assert.ok(diasPorCiudad.every((dias) => dias >= 1), "cada ciudad necesita al menos un día");
@@ -130,7 +130,7 @@ test("el mismo viaje con Japón sí se genera en avión", async () => {
 
 test("en auto, si el servicio de rutas no responde, usa la distancia aproximada", async () => {
     viajeGuardado = viajeDePrueba({ transportePreferido: "auto" });
-    routingService.consultarRutaEnAuto = async () => ({ estado: "no_verificable", ruta: null });
+    routingService.obtenerRutaEnAuto = async () => null;
     for (const alternativa of await itinerarioService.generar("1", "1")) {
         assert.equal(alternativa.metodoRuta, "aproximacion_geografica");
         assert.ok(alternativa.metricas.distanciaTotalKm > 0);
@@ -139,13 +139,10 @@ test("en auto, si el servicio de rutas no responde, usa la distancia aproximada"
 
 test("en auto, usa la distancia real que devuelve el servicio de rutas", async () => {
     viajeGuardado = viajeDePrueba({ transportePreferido: "auto" });
-    routingService.consultarRutaEnAuto = async (ciudades) => ({
-        estado: "disponible",
-        ruta: {
-            distanciaKm: 1800,
-            duracionHoras: 18,
-            geometria: { type: "LineString", coordinates: ciudades.map((item) => [item.longitud, item.latitud]) }
-        }
+    routingService.obtenerRutaEnAuto = async (ciudades) => ({
+        distanciaKm: 1800,
+        duracionHoras: 18,
+        geometria: { type: "LineString", coordinates: ciudades.map((item) => [item.longitud, item.latitud]) }
     });
     for (const alternativa of await itinerarioService.generar("1", "1")) {
         assert.equal(alternativa.metodoRuta, "openrouteservice");

@@ -8,7 +8,11 @@
     "db:inspect": "node scripts/inspectDatabase.js",
     "db:migrate": "node scripts/migrateDatabase.js",
     "batch:geo": "node scripts/batchGeografico.js",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "jest && node --test \"test/**/*.test.js\"",
+    "test:jest": "jest",
+    "test:node": "node --test \"test/**/*.test.js\"",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage"
   },
   "repository": {
     "type": "git",
@@ -29,5 +33,13 @@
     "pg": "^8.23.0",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1"
+  },
+  "devDependencies": {
+    "jest": "^30.5.2"
+  },
+  "jest": {
+    "roots": [
+      "<rootDir>/__tests__"
+    ]
   }
 }

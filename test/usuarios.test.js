@@ -41,6 +41,15 @@ Object.assign(repository, {
     guardarUsuario: async (usuario) => { usuarios.set(usuario.id, copia(usuario)); return copia(usuario); },
     guardarVerificacion: async (hash, registro) => { verificaciones.set(hash, copia(registro)); return true; },
     buscarVerificacion: async (hash) => copia(verificaciones.get(hash)),
+    // Igual que la base real: marca el token como usado y confirma la cuenta en un solo paso.
+    confirmarVerificacion: async (hash) => {
+        const registro = verificaciones.get(hash);
+        const usuario = registro && usuarios.get(registro.usuarioId);
+        if (!usuario || registro.usadoEn || registro.venceEn <= Date.now()) return null;
+        registro.usadoEn = Date.now();
+        usuario.correo_verificado_en ||= new Date().toISOString();
+        return { id: usuario.id, correo: usuario.correo };
+    },
     revocarVerificacionesUsuario: async (usuarioId) => {
         for (const registro of verificaciones.values()) {
             if (registro.usuarioId === usuarioId && !registro.usadoEn) registro.usadoEn = Date.now();

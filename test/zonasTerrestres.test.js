@@ -2,7 +2,7 @@ require("./preparar");
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const catalogo = require("../services/catalogoDestinos");
-const transportes = require("../services/transportes");
+const zonasTerrestres = require("../services/zonasTerrestres");
 
 // Busca una ciudad del catálogo por nombre, con su país, para armar los casos.
 const c = (nombre) => {
@@ -10,7 +10,7 @@ const c = (nombre) => {
     assert.ok(ciudad, `${nombre} debería estar en el catálogo`);
     return { nombre: ciudad.nombre, pais: ciudad.pais };
 };
-const opciones = (...nombres) => transportes.disponibles(nombres.map(c)).transportes;
+const opciones = (...nombres) => zonasTerrestres.disponibles(nombres.map(c)).transportes;
 
 const TODOS = ["tren", "avion", "auto"];
 
@@ -19,7 +19,7 @@ test("un viaje solo por Japón permite auto y tren", () => {
 });
 
 test("Japón con España solo permite avión, y explica por qué", () => {
-    const resultado = transportes.disponibles([c("Madrid"), c("Tokio")]);
+    const resultado = zonasTerrestres.disponibles([c("Madrid"), c("Tokio")]);
     assert.deepEqual(resultado.transportes, ["avion"]);
     assert.match(resultado.aviso, /Madrid y Tokio no están unidas por tierra/);
 });
@@ -51,11 +51,11 @@ test("en América, el Tapón del Darién separa Colombia de México", () => {
 });
 
 test("una ciudad sin país usa el país del viaje si el viaje tiene uno solo", () => {
-    const resultado = transportes.disponibles([{ nombre: "Sapporo", pais: null }, c("Tokio")], ["Japon"]);
+    const resultado = zonasTerrestres.disponibles([{ nombre: "Sapporo", pais: null }, c("Tokio")], ["Japon"]);
     assert.deepEqual(resultado.transportes, TODOS);
 });
 
 test("todos los países del catálogo tienen una zona asignada", () => {
-    const sinZona = catalogo.listarPaises().filter((pais) => !transportes.ZONA_POR_PAIS[pais.codigo]);
+    const sinZona = catalogo.listarPaises().filter((pais) => !zonasTerrestres.ZONA_POR_PAIS[pais.codigo]);
     assert.deepEqual(sinZona.map((pais) => pais.nombre), []);
 });

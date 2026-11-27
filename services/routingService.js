@@ -57,4 +57,7 @@ const consultarRutaEnAuto = async (ciudades) => {
     }
 };
 
-module.exports = { consultarRutaEnAuto };
+// Versión simple: solo la ruta, o null si no se pudo obtener.
+const obtenerRutaEnAuto = async (ciudades) => (await consultarRutaEnAuto(ciudades)).ruta;
+
+module.exports = { consultarRutaEnAuto, obtenerRutaEnAuto };

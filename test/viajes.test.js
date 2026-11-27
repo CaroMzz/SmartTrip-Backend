@@ -14,7 +14,7 @@ const viajeValido = () => ({
         { nombre: "Madrid", pais: "España", latitud: 40.4168, longitud: -3.7038 },
         { nombre: "Barcelona", pais: "España", latitud: 41.3874, longitud: 2.1686 }
     ],
-    fechaInicio: "2026-10-12",
+    fechaInicio: "2030-10-12",
     duracionDias: 10,
     cantidadPersonas: 2
 });
@@ -23,7 +23,7 @@ test("crea un viaje válido y calcula la fecha de fin", async () => {
     const viaje = await viajeService.crear("1", viajeValido());
     assert.equal(viaje.estado, "borrador");
     // 10 días desde el 12/10, contando el primero: termina el 21/10.
-    assert.equal(viaje.fechaFin, "2026-10-21");
+    assert.equal(viaje.fechaFin, "2030-10-21");
     assert.equal(viaje.ciudadesObligatorias.length, 2);
 });
 
@@ -41,16 +41,22 @@ test("completa las coordenadas de ciudades del catálogo escritas como texto", a
 test("avisa qué campos obligatorios faltan", async () => {
     await assert.rejects(viajeService.crear("1", { nombre: "Sin datos" }), (error) => {
         assert.equal(error.status, 400);
-        for (const campo of ["paises", "ciudades", "fechaInicio", "duracionDias", "cantidadPersonas"]) {
+        for (const campo of ["paises", "ciudadesObligatorias", "fechaInicio", "duracionDias", "cantidadPersonas"]) {
             assert.ok(error.detalles[campo], `debería avisar que falta ${campo}`);
         }
         return true;
     });
 });
 
-test("pide al menos 2 ciudades", async () => {
-    const datos = { ...viajeValido(), ciudadesObligatorias: ["Madrid"] };
-    await assert.rejects(viajeService.crear("1", datos), (error) => Boolean(error.detalles.ciudadesObligatorias));
+test("acepta un viaje con una sola ciudad", async () => {
+    const viaje = await viajeService.crear("1", { ...viajeValido(), ciudadesObligatorias: ["Madrid"] });
+    assert.equal(viaje.ciudadesObligatorias.length, 1);
+    assert.deepEqual(viaje.transportesDisponibles, ["tren", "avion", "auto"]);
+});
+
+test("rechaza fechas de inicio anteriores a hoy", async () => {
+    const datos = { ...viajeValido(), fechaInicio: "2020-01-10" };
+    await assert.rejects(viajeService.crear("1", datos), (error) => Boolean(error.detalles.fechaInicio));
 });
 
 test("no permite repetir ciudades", async () => {
@@ -59,7 +65,7 @@ test("no permite repetir ciudades", async () => {
 });
 
 test("rechaza fechas que no existen", async () => {
-    const datos = { ...viajeValido(), fechaInicio: "2026-02-30" };
+    const datos = { ...viajeValido(), fechaInicio: "2030-02-30" };
     await assert.rejects(viajeService.crear("1", datos), (error) => Boolean(error.detalles.fechaInicio));
 });
 
