@@ -10,12 +10,14 @@ const brevoConfigurado = () => Boolean(config.brevoApiKey && config.smtpFrom);
 
 const estaConfigurado = () => brevoConfigurado() || smtpConfigurado();
 
-// Acepta "Nombre <correo@dominio>" o solo el correo.
+// Acepta "Nombre <correo@dominio>" o solo el correo. Se separa a mano (sin regex) para evitar backtracking.
 const separarRemitente = (remitente) => {
-    const coincidencia = /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(remitente);
-    return coincidencia
-        ? { name: coincidencia[1].replace(/^"|"$/g, "") || "SmartTrip", email: coincidencia[2] }
-        : { name: "SmartTrip", email: remitente.trim() };
+    const texto = remitente.trim();
+    const apertura = texto.indexOf("<");
+    const email = apertura === -1 || !texto.endsWith(">") ? "" : texto.slice(apertura + 1, -1).trim();
+    if (!email || email.includes(">")) return { name: "SmartTrip", email: texto };
+    const nombre = texto.slice(0, apertura).trim().replace(/^"|"$/g, "");
+    return { name: nombre || "SmartTrip", email };
 };
 
 const enviarConBrevo = async (mensaje) => {

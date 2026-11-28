@@ -299,7 +299,9 @@ const buscarPorUsuario = (id, usuarioId) => armarViaje(pool, id, usuarioId);
 // Guarda los datos editados del viaje. Solo reescribe países y ciudades, preferencias o transporte
 // cuando cambian (cambios.ruta / preferencias / transporte); renombrar un viaje pasó de unas 40
 // consultas a 8. Editar siempre invalida las alternativas generadas (DEF-29, RNF02).
-const guardar = async (viaje, cambios = { ruta: true, preferencias: true, transporte: true }) => {
+const CAMBIA_TODO = Object.freeze({ ruta: true, preferencias: true, transporte: true });
+
+const guardar = async (viaje, cambios = CAMBIA_TODO) => {
     const cliente = await pool.connect();
     try {
         await cliente.query("BEGIN");
