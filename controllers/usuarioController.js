@@ -1,6 +1,19 @@
+/*recibe las peticiones , valida los datos y devuelve respuestas http*/
 const usuarioService = require("../services/usuarioService");
 const emailService = require("../services/emailService");
+const prioridades = require("../services/prioridades");
+const transportes = require("../services/transportes");
 const config = require("../config");
+
+// Equivale a /^[^\s@]+@[^\s@]+\.[^\s@]+$/ pero en tiempo lineal (sin backtracking).
+const esEmailValido = (correo) => {
+    if (/\s/.test(correo)) return false;
+    const arroba = correo.indexOf("@");
+    if (arroba < 1 || arroba !== correo.lastIndexOf("@")) return false;
+    const dominio = correo.slice(arroba + 1);
+    const punto = dominio.indexOf(".", 1);
+    return punto !== -1 && punto < dominio.length - 1;
+};
 
 const cuerpoJson = (req, res) => {
     const datos = req.body;
@@ -23,7 +36,7 @@ const registrarUsuario = async (req, res) => {
     if (!nombre || nombre.length > 150) {
         errores.nombre = "El nombre es obligatorio y debe tener hasta 150 caracteres";
     }
-    if (!correo || correo.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    if (!correo || correo.length > 320 || !esEmailValido(correo)) {
         errores.email = "Ingresá un email válido de hasta 320 caracteres";
     }
 
@@ -54,11 +67,16 @@ const registrarUsuario = async (req, res) => {
             console.info(`[DESARROLLO] Token de confirmación para ${usuario.correo}: ${token}`);
         }
 
+        // La cuenta queda sin verificar hasta que se confirme el correo con el token.
+        const cuentaVerificada = Boolean(usuario.correo_verificado_en);
         const respuesta = {
-            mensaje: correoEnviado
-                ? "Registro creado. Revisá tu correo para confirmar la cuenta."
-                : "Registro creado. El envío de correo todavía no está configurado; podrás reenviar la confirmación cuando esté disponible.",
+            mensaje: cuentaVerificada
+                ? "Registro creado. Tu cuenta ya está activa: podés iniciar sesión."
+                : correoEnviado
+                    ? "Registro creado. Revisá tu correo para confirmar la cuenta."
+                    : "Registro creado. El envío de correo todavía no está configurado; podrás reenviar la confirmación cuando esté disponible.",
             correoEnviado,
+            cuentaVerificada,
             usuario: { id: usuario.id, nombre: usuario.nombre, email: usuario.correo }
         };
         if (process.env.NODE_ENV !== "production" && config.devolverTokenVerificacion) respuesta.tokenVerificacion = token;
@@ -77,7 +95,7 @@ const reenviarVerificacion = async (req, res) => {
     const datos = cuerpoJson(req, res);
     if (!datos) return;
     const correo = typeof datos.email === "string" ? datos.email.trim().toLowerCase() : "";
-    if (!correo || correo.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    if (!correo || correo.length > 320 || !esEmailValido(correo)) {
         return res.status(400).json({ mensaje: "Ingresá un email válido" });
     }
 
@@ -156,13 +174,29 @@ const obtenerPerfil = (req, res) => {
 const actualizarPerfil = async (req, res) => {
     const datos = cuerpoJson(req, res);
     if (!datos) return;
-    const permitidos = ["nombre", "transportePreferido", "prioridades"];
+    const permitidos = ["nombre", "email", "correo", "contrasenaActual", "transportePreferido", "prioridades"];
     const desconocidos = Object.keys(datos).filter((campo) => !permitidos.includes(campo));
     if (desconocidos.length) {
         return res.status(400).json({ mensaje: "El perfil contiene campos no permitidos", errores: desconocidos });
     }
 
     const cambios = {};
+    // El perfil devuelve "correo" y el registro usa "email": se aceptan los dos nombres.
+    const correoEnviado = Object.hasOwn(datos, "email") ? datos.email : datos.correo;
+    const traeCorreo = Object.hasOwn(datos, "email") || Object.hasOwn(datos, "correo");
+    if (traeCorreo) {
+        const correo = typeof correoEnviado === "string" ? correoEnviado.trim().toLowerCase() : "";
+        if (!correo || correo.length > 320 || !esEmailValido(correo)) {
+            return res.status(400).json({ mensaje: "Ingresá un email válido de hasta 320 caracteres" });
+        }
+        if (correo !== req.usuario.correo) {
+            if (typeof datos.contrasenaActual !== "string" || !datos.contrasenaActual) {
+                return res.status(400).json({ mensaje: "Para cambiar el correo ingresá tu contraseña actual" });
+            }
+            cambios.correo = correo;
+            cambios.contrasenaActual = datos.contrasenaActual;
+        }
+    }
     if (Object.hasOwn(datos, "nombre")) {
         if (typeof datos.nombre !== "string" || !datos.nombre.trim() || datos.nombre.trim().length > 150) {
             return res.status(400).json({ mensaje: "El nombre debe tener entre 1 y 150 caracteres" });
@@ -170,26 +204,29 @@ const actualizarPerfil = async (req, res) => {
         cambios.nombre = datos.nombre.trim();
     }
     if (Object.hasOwn(datos, "transportePreferido")) {
-        if (!["tren", "avion", "auto"].includes(datos.transportePreferido)) {
-            return res.status(400).json({ mensaje: "El transporte debe ser tren, avion o auto" });
+        if (!transportes.esValido(datos.transportePreferido)) {
+            return res.status(400).json({ mensaje: transportes.MENSAJE_INVALIDO });
         }
         cambios.transportePreferido = datos.transportePreferido;
     }
     if (Object.hasOwn(datos, "prioridades")) {
-        const { ahorro, atractivos } = datos.prioridades || {};
-        if (!Number.isInteger(ahorro) || !Number.isInteger(atractivos)
-            || ahorro < 0 || ahorro > 100 || atractivos < 0 || atractivos > 100
-            || ahorro + atractivos !== 100) {
-            return res.status(400).json({ mensaje: "Las prioridades de ahorro y atractivos deben sumar 100" });
-        }
-        cambios.prioridades = { ahorro, atractivos };
+        const validacion = prioridades.validar(datos.prioridades);
+        if (validacion.error) return res.status(400).json({ mensaje: validacion.error });
+        cambios.prioridades = validacion.prioridades;
     }
-    if (!Object.keys(cambios).length) {
+    if (!Object.keys(cambios).length && !traeCorreo) {
         return res.status(400).json({ mensaje: "Indicá al menos un campo para actualizar" });
     }
 
-    const usuario = await usuarioService.actualizarPerfil(req.usuario.id, cambios);
-    return res.json({ mensaje: "Perfil actualizado", usuario });
+    try {
+        const usuario = await usuarioService.actualizarPerfil(req.usuario.id, cambios, req.tokenSesion);
+        return res.json({ mensaje: "Perfil actualizado", usuario });
+    } catch (error) {
+        if (error.codigo === "CORREO_DUPLICADO") return res.status(409).json({ mensaje: error.message });
+        if (error.codigo === "CONTRASENA_ACTUAL_INCORRECTA") return res.status(401).json({ mensaje: error.message });
+        if (error.codigo === "USUARIO_NO_ENCONTRADO") return res.status(404).json({ mensaje: error.message });
+        throw error;
+    }
 };
 
 const cerrarSesion = async (req, res) => {

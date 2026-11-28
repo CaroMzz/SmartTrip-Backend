@@ -85,4 +85,40 @@ describe("routingService", () => {
         const resultado = await routingService.obtenerRutaEnAuto(ciudadesMock);
         expect(resultado).toBeNull();
     });
+
+    describe("consultarRutaEnAuto", () => {
+        const config = require("../config");
+        const respuestaError = (cuerpo, status = 400) => ({ ok: false, status, json: async () => cuerpo });
+
+        it("no está disponible sin una lista de al menos dos ciudades", async () => {
+            await expect(routingService.consultarRutaEnAuto(null)).resolves.toEqual({ estado: "no_disponible", ruta: null });
+        });
+
+        it("no se puede verificar sin clave de OpenRouteService", async () => {
+            config.openRouteServiceApiKey = "";
+            await expect(routingService.consultarRutaEnAuto(ciudadesMock)).resolves.toEqual({ estado: "no_verificable", ruta: null });
+            config.openRouteServiceApiKey = "fake_ors_api_key_123";
+        });
+
+        it.each([2009, 2010])("informa que no hay ruta cuando ORS responde el código %i", async (code) => {
+            global.fetch = jest.fn().mockResolvedValue(respuestaError({ error: { code } }));
+            await expect(routingService.consultarRutaEnAuto(ciudadesMock)).resolves.toEqual({ estado: "no_disponible", ruta: null });
+        });
+
+        it("no se puede verificar ante otros errores, aunque el cuerpo no sea JSON", async () => {
+            global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 502, json: async () => { throw new Error("html"); } });
+            await expect(routingService.consultarRutaEnAuto(ciudadesMock)).resolves.toMatchObject({ estado: "no_verificable" });
+            expect(console.warn).toHaveBeenCalledWith("OpenRouteService respondió HTTP 502");
+        });
+
+        it.each([
+            ["sin features", {}],
+            ["sin resumen", { features: [{ geometry: { coordinates: [[0, 0], [1, 1]] } }] }],
+            ["sin coordenadas", { features: [{ properties: { summary: {} } }] }],
+            ["con una sola coordenada", { features: [{ properties: { summary: {} }, geometry: { coordinates: [[0, 0]] } }] }]
+        ])("no se puede verificar con una respuesta %s", async (_, cuerpo) => {
+            global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => cuerpo });
+            await expect(routingService.consultarRutaEnAuto(ciudadesMock)).resolves.toMatchObject({ estado: "no_verificable" });
+        });
+    });
 });

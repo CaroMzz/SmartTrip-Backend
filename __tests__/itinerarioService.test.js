@@ -31,7 +31,8 @@ describe("itinerarioService", () => {
         presupuestoTotal: 2000,
         moneda: "USD",
         transportePreferido: "tren",
-        prioridades: { ahorro: 60, atractivos: 40 },
+        // Desde la base siempre llegan los seis criterios (prioridades.desdeFila).
+        prioridades: { ahorro: 60, distancia: 0, atractivos: 40, alojamiento: 0, tren: 0, panoramicas: 0 },
         ciudades: [
             { nombre: "Paris", pais: "Francia", latitud: 48.8566, longitud: 2.3522, puntajeTuristico: 90 },
             { nombre: "Niza", pais: "Francia", latitud: 43.7102, longitud: 7.2620, puntajeTuristico: 80 }
@@ -109,7 +110,7 @@ describe("itinerarioService", () => {
             });
         });
 
-        it("debería generar 3 alternativas, ordenar por puntaje y marcar la recomendada", async () => {
+        it("debería generar alternativas distintas, ordenarlas por puntaje y marcar la recomendada", async () => {
             repository.buscarPorUsuario.mockResolvedValue(viajeMock);
             repository.guardarItinerarios.mockImplementation(async (vId, uId, alternativas) => ({
                 ...viajeMock,
@@ -118,9 +119,14 @@ describe("itinerarioService", () => {
 
             const itinerarios = await itinerarioService.generar(usuarioId, viajeId);
 
-            expect(itinerarios).toHaveLength(3);
+            // Con dos ciudades puede haber solo dos recorridos distintos: se ofrecen 2 o 3 alternativas.
+            expect(itinerarios.length).toBeGreaterThanOrEqual(2);
+            expect(itinerarios.length).toBeLessThanOrEqual(3);
             const tipos = itinerarios.map((i) => i.tipo);
-            expect(tipos).toEqual(expect.arrayContaining(["mas_ahorro", "equilibrada", "mas_experiencias"]));
+            expect(tipos).toContain("equilibrada");
+            const puntajes = itinerarios.map((i) => i.puntaje);
+            expect(puntajes.every(Number.isFinite)).toBe(true);
+            expect([...puntajes].sort((a, b) => b - a)).toEqual(puntajes);
 
             // Al menos uno y solo el primero tras ordenar debe ser recomendado
             const recomendados = itinerarios.filter((i) => i.recomendada === true);
@@ -153,6 +159,20 @@ describe("itinerarioService", () => {
 
             expect(routingService.obtenerRutaEnAuto).toHaveBeenCalled();
         });
+        it("debería generar un itinerario para un viaje de una sola ciudad (DEF-23)", async () => {
+            const unaCiudad = { ...viajeMock, ciudades: [viajeMock.ciudades[0]] };
+            repository.buscarPorUsuario.mockResolvedValue(unaCiudad);
+            repository.guardarItinerarios.mockImplementation(async (vId, uId, alternativas) => ({ ...unaCiudad, itinerarios: alternativas }));
+
+            const itinerarios = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(itinerarios.length).toBeGreaterThanOrEqual(1);
+            expect(itinerarios[0].tramos).toEqual([]);
+            expect(itinerarios[0].calendario).toHaveLength(unaCiudad.duracionDias);
+            expect(itinerarios[0].ciudades[0]).toMatchObject({ nombre: unaCiudad.ciudades[0].nombre, dias: unaCiudad.duracionDias });
+            expect(Number.isFinite(itinerarios[0].puntaje)).toBe(true);
+        });
+
     });
 
     describe("listar", () => {
@@ -178,16 +198,21 @@ describe("itinerarioService", () => {
 
     describe("seleccionar", () => {
         it("debería seleccionar un itinerario existente y devolverlo", async () => {
-            const itinerarioElegido = { id: "itin-1", titulo: "Elegido" };
+            const itinerarioElegido = { id: "11", titulo: "Elegido" };
             repository.seleccionarItinerario.mockResolvedValue({
                 ...viajeMock,
-                itinerarioSeleccionadoId: "itin-1",
+                itinerarioSeleccionadoId: "11",
                 itinerarios: [itinerarioElegido]
             });
 
-            const resultado = await itinerarioService.seleccionar(usuarioId, viajeId, "itin-1");
+            const resultado = await itinerarioService.seleccionar(usuarioId, viajeId, "11");
             expect(resultado).toMatchObject(itinerarioElegido);
-            expect(repository.seleccionarItinerario).toHaveBeenCalledWith(viajeId, usuarioId, "itin-1");
+            expect(repository.seleccionarItinerario).toHaveBeenCalledWith(viajeId, usuarioId, "11");
+        });
+
+        it("debería lanzar 400 si el id del itinerario no es numérico (DEF-09)", async () => {
+            await expect(itinerarioService.seleccionar(usuarioId, viajeId, "abc")).rejects.toMatchObject({ status: 400 });
+            expect(repository.seleccionarItinerario).not.toHaveBeenCalled();
         });
 
         it("debería lanzar 400 si el id del itinerario no es string válido", async () => {
@@ -199,7 +224,7 @@ describe("itinerarioService", () => {
         it("debería lanzar 404 si no se encontró el viaje o el itinerario", async () => {
             repository.seleccionarItinerario.mockResolvedValue(null);
 
-            await expect(itinerarioService.seleccionar(usuarioId, viajeId, "itin-inexistente")).rejects.toMatchObject({
+            await expect(itinerarioService.seleccionar(usuarioId, viajeId, "999")).rejects.toMatchObject({
                 status: 404
             });
         });
@@ -232,5 +257,94 @@ describe("itinerarioService", () => {
                 message: "Primero elegí una alternativa de itinerario"
             });
         });
+    });
+
+    // ── Casos borde agregados para cubrir todas las ramas ──────────────────────
+    describe("generar (casos borde)", () => {
+        const guardarComoVino = () => repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
+
+        it("con más de 7 ciudades usa vecino más cercano y 2-opt, y propone excursiones", async () => {
+            const ciudad = (nombre, pais, latitud, longitud, puntajeTuristico = null, extra = {}) => ({ nombre, pais, latitud, longitud, puntajeTuristico, ...extra });
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                moneda: undefined,
+                duracionDias: 14,
+                prioridades: { ahorro: 20, distancia: 20, atractivos: 20, alojamiento: 10, tren: 20, panoramicas: 10 },
+                ciudades: [
+                    ciudad("Amsterdam", "Paises Bajos", 52.3676, 4.9041, 90, { idExterno: "local-NL-amsterdam" }),
+                    ciudad("Praga", "Republica Checa", 50.0755, 14.4378),
+                    ciudad("Rotterdam", "Paises Bajos", 51.9244, 4.4777, 60),
+                    ciudad("Viena", "Austria", 48.2082, 16.3738, 85),
+                    ciudad("Paris", "Francia", 48.8566, 2.3522),
+                    ciudad("Salzburgo", "Austria", 47.8095, 13.0550, 70),
+                    ciudad("Berlin", "Alemania", 52.5200, 13.4050),
+                    ciudad("Munich", "Alemania", 48.1351, 11.5820, 75),
+                    ciudad("Pueblo", "Paises Bajos", 52.1, 5.1)
+                ]
+            });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(alternativas).toHaveLength(3);
+            expect(alternativas.filter((alt) => alt.recomendada)).toHaveLength(1);
+            const conExcursion = alternativas.find((alt) => alt.calendario.some((dia) => dia.tipo === "excursion"));
+            expect(conExcursion.notas.at(-1)).toMatch(/excursión de día/);
+            expect(conExcursion.tramos.some((tramo) => tramo.tipo === "excursion")).toBe(true);
+            const pueblo = alternativas[0].ciudades.find((item) => item.nombre === "Pueblo");
+            expect(pueblo).toMatchObject({ idExterno: null, puntajeTuristico: 50 });
+            expect(alternativas[0].desglosePuntaje.R).toBeGreaterThan(0);
+        });
+
+        it("en avión con una sola ciudad no hay traslados ni excursiones", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock, transportePreferido: "avion", duracionDias: 3,
+                ciudades: [{ nombre: "Paris", pais: "Francia", latitud: 48.8566, longitud: 2.3522, puntajeTuristico: 90 }]
+            });
+            guardarComoVino();
+            const [alternativa] = await itinerarioService.generar(usuarioId, viajeId);
+            expect(alternativa.tramos).toEqual([]);
+            expect(alternativa.metricas.distanciaTotalKm).toBe(0);
+        });
+
+        it("rechaza un transporte que no une las ciudades", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                ciudades: [
+                    { nombre: "Tokio", pais: "Japon", latitud: 35.6762, longitud: 139.6503 },
+                    { nombre: "Madrid", pais: "Espana", latitud: 40.4168, longitud: -3.7038 }
+                ]
+            });
+            await expect(itinerarioService.generar(usuarioId, viajeId)).rejects.toMatchObject({ status: 422 });
+        });
+
+        it("responde 404 si el viaje desaparece al guardar", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock });
+            repository.guardarItinerarios.mockResolvedValue(null);
+            await expect(itinerarioService.generar(usuarioId, viajeId)).rejects.toMatchObject({ status: 404 });
+        });
+    });
+
+    it("obtenerSeleccionado responde 404 si el viaje no existe", async () => {
+        repository.buscarPorUsuario.mockResolvedValue(null);
+        await expect(itinerarioService.obtenerSeleccionado(usuarioId, viajeId)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("con dos ciudades en las mismas coordenadas el costo por tramo es 0", async () => {
+        repository.buscarPorUsuario.mockResolvedValue({
+            ...viajeMock,
+            ciudades: [
+                { nombre: "Rotterdam", pais: "Paises Bajos", latitud: 51.9244, longitud: 4.4777 },
+                { nombre: "Rotterdam Centro", pais: "Paises Bajos", latitud: 51.9244, longitud: 4.4777 }
+            ]
+        });
+        repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
+        const [alternativa] = await itinerarioService.generar(usuarioId, viajeId);
+        expect(alternativa.tramos[0]).toMatchObject({ distanciaKm: 0, costoUsd: 0 });
+    });
+
+    it("listar devuelve [] si el viaje no tiene itinerarios cargados", async () => {
+        repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, itinerarios: undefined });
+        await expect(itinerarioService.listar(usuarioId, viajeId)).resolves.toEqual([]);
     });
 });

@@ -2,41 +2,8 @@ const pool = require("../src/database/pool");
 const catalogo = require("../services/catalogoDestinos");
 const AppError = require("../services/appError");
 
-const prioridadesDesdeFila = (fila) => ({
-    ahorro: Number(fila?.minimizar_costo ?? 60),
-    atractivos: Number(fila?.maximizar_turismo ?? 40)
-});
-
-const codigoPais = (nombre) => catalogo.obtenerPais(nombre)?.codigo || null;
-
-const obtenerPaisId = async (cliente, nombre) => {
-    const pais = catalogo.obtenerPais(nombre);
-    if (!pais) throw new AppError(422, `El país "${nombre}" no está en el catálogo local. Elegí uno de los países sugeridos.`);
-    const resultado = await cliente.query(`
-        INSERT INTO smarttrip.pais (codigo_iso, nombre, proveedor, actualizado_fuente_en)
-        VALUES ($1, $2, 'Catálogo local SmartTrip', now())
-        ON CONFLICT (codigo_iso) DO UPDATE
-        SET nombre = EXCLUDED.nombre, proveedor = EXCLUDED.proveedor, actualizado_fuente_en = now()
-        RETURNING id
-    `, [pais.codigo, pais.nombre]);
-    return { id: resultado.rows[0].id, ...pais };
-};
-
-const obtenerDestinoId = async (cliente, ciudad, pais) => {
-    const nombre = ciudad.nombre.trim();
-    const resultado = await cliente.query(`
-        INSERT INTO smarttrip.destino AS d (
-            "FK_pais_id", nombre, identificador_externo, latitud, longitud, proveedor, actualizado_fuente_en
-        ) VALUES ($1, $2, $3, $4, $5, 'Catálogo local SmartTrip', now())
-        ON CONFLICT ("FK_pais_id", nombre) DO UPDATE SET
-            identificador_externo = COALESCE(EXCLUDED.identificador_externo, d.identificador_externo),
-            latitud = COALESCE(EXCLUDED.latitud, d.latitud),
-            longitud = COALESCE(EXCLUDED.longitud, d.longitud),
-            actualizado_fuente_en = now()
-        RETURNING id
-    `, [pais.id, nombre, ciudad.idExterno || null, ciudad.latitud, ciudad.longitud]);
-    return resultado.rows[0].id;
-};
+const prioridades = require("../services/prioridades");
+const { obtenerPaisId, obtenerDestinoId } = require("./destinoRepository");
 
 const obtenerTransporteId = async (cliente, tipo) => {
     if (!tipo) return null;
@@ -71,38 +38,162 @@ const persistirPaisesYDestinos = async (cliente, viaje) => {
         destinos.push({ id: destinoId, ciudad: { ...ciudad, pais: pais.nombre }, pais, orden: indice + 1 });
     }
 
-    for (const pais of paises.values()) {
-        await cliente.query(`
-            INSERT INTO smarttrip.viaje_pais ("FK_viaje_id", "FK_pais_id")
-            VALUES ($1, $2) ON CONFLICT ("FK_viaje_id", "FK_pais_id") DO NOTHING
-        `, [viaje.id, pais.id]);
-    }
-    for (const destino of destinos) {
-        await cliente.query(`
-            INSERT INTO smarttrip.viaje_destino ("FK_viaje_id", "FK_destino_id", "FK_pais_id", orden)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT ("FK_viaje_id", "FK_destino_id") DO UPDATE SET orden = EXCLUDED.orden
-        `, [viaje.id, destino.id, destino.pais.id, destino.orden]);
-    }
+    // Una sola inserción por tabla: cada consulta a Supabase suma una ida y vuelta de red (RNF02).
+    const idsPaises = [...paises.values()].map((pais) => pais.id);
+    await cliente.query(`
+        INSERT INTO smarttrip.viaje_pais ("FK_viaje_id", "FK_pais_id")
+        SELECT $1, unnest($2::bigint[])
+        ON CONFLICT ("FK_viaje_id", "FK_pais_id") DO NOTHING
+    `, [viaje.id, idsPaises]);
+    await cliente.query(`
+        INSERT INTO smarttrip.viaje_destino ("FK_viaje_id", "FK_destino_id", "FK_pais_id", orden)
+        SELECT $1, d.destino, d.pais, d.orden
+        FROM unnest($2::bigint[], $3::bigint[], $4::smallint[]) AS d(destino, pais, orden)
+        ON CONFLICT ("FK_viaje_id", "FK_destino_id") DO UPDATE SET orden = EXCLUDED.orden
+    `, [viaje.id, destinos.map((destino) => destino.id), destinos.map((destino) => destino.pais.id),
+        destinos.map((destino) => destino.orden)]);
     return destinos;
 };
 
 const guardarPreferenciasViaje = async (cliente, viaje) => {
-    const prioridades = viaje.prioridades || { ahorro: 60, atractivos: 40 };
     await cliente.query("DELETE FROM smarttrip.preferencia WHERE \"FK_viaje_id\" = $1", [viaje.id]);
     await cliente.query(`
-        INSERT INTO smarttrip.preferencia (
-            "FK_viaje_id", minimizar_costo, reducir_distancia, maximizar_turismo,
-            minimizar_cambios_alojamiento, priorizar_tren, priorizar_rutas_panoramicas
-        ) VALUES ($1, $2, 0, $3, 0, 0, 0)
-    `, [viaje.id, prioridades.ahorro, prioridades.atractivos]);
+        INSERT INTO smarttrip.preferencia ("FK_viaje_id", ${prioridades.COLUMNAS.join(", ")})
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `, [viaje.id, ...prioridades.comoParametros(viaje.prioridades)]);
+};
+
+const armarItinerario = async (cliente, fila) => {
+    const id = String(fila.id);
+    const [ciudades, tramos, calendario, costo, criterios, notas] = await Promise.all([
+        cliente.query(`
+            SELECT d.id, d.nombre, d.identificador_externo, d.latitud, d.longitud,
+                   d.puntaje_turistico, p.nombre AS pais, e.alojamiento_en,
+                   da.nombre AS alojamiento, e.fecha_inicio, e.fecha_fin
+            FROM smarttrip.itinerario_destino it
+            JOIN smarttrip.destino d ON d.id = it."FK_destino_id"
+            JOIN smarttrip.pais p ON p.id = d."FK_pais_id"
+            LEFT JOIN smarttrip.calendario c ON c."FK_itinerario_id" = it."FK_itinerario_id"
+            LEFT JOIN smarttrip.estadia e ON e."FK_calendario_id" = c.id AND e.orden = it.orden
+            LEFT JOIN smarttrip.destino da ON da.id = e."FK_destino_alojamiento_id"
+            WHERE it."FK_itinerario_id" = $1 ORDER BY it.orden
+        `, [id]),
+        cliente.query(`
+            SELECT o.nombre AS origen, po.nombre AS pais_origen, d.nombre AS destino,
+                   pd.nombre AS pais_destino, t.tipo AS transporte, tr.tipo,
+                   tr.distancia_km, tr.tiempo_minutos, tr.costo_usd, tr.panoramico
+            FROM smarttrip.tramo tr
+            JOIN smarttrip.destino o ON o.id = tr."FK_destino_origen_id"
+            JOIN smarttrip.pais po ON po.id = o."FK_pais_id"
+            JOIN smarttrip.destino d ON d.id = tr."FK_destino_fin_id"
+            JOIN smarttrip.pais pd ON pd.id = d."FK_pais_id"
+            JOIN smarttrip.transporte t ON t.id = tr."FK_transporte_id"
+            WHERE tr."FK_itinerario_id" = $1 ORDER BY tr.orden
+        `, [id]),
+        cliente.query(`
+            SELECT cd.numero, cd.fecha, cd.tipo, d.nombre AS ciudad, p.nombre AS pais,
+                   da.nombre AS alojamiento, dor.nombre AS origen, dfin.nombre AS destino
+            FROM smarttrip.calendario c
+            JOIN smarttrip.calendario_dia cd ON cd."FK_calendario_id" = c.id
+            JOIN smarttrip.destino d ON d.id = cd."FK_destino_id"
+            JOIN smarttrip.pais p ON p.id = d."FK_pais_id"
+            LEFT JOIN smarttrip.destino da ON da.id = cd."FK_destino_alojamiento_id"
+            LEFT JOIN smarttrip.destino dor ON dor.id = cd."FK_destino_origen_id"
+            LEFT JOIN smarttrip.destino dfin ON dfin.id = cd."FK_destino_fin_id"
+            WHERE c."FK_itinerario_id" = $1 ORDER BY cd.numero
+        `, [id]),
+        cliente.query(`
+            SELECT transporte_usd, hospedaje_usd, alimentacion_usd, atracciones_usd, total_usd
+            FROM smarttrip.costo WHERE "FK_itinerario_id" = $1 LIMIT 1
+        `, [id]),
+        cliente.query(`SELECT criterio, puntaje FROM smarttrip.criterio_itinerario WHERE "FK_itinerario_id" = $1`, [id]),
+        cliente.query(`SELECT texto FROM smarttrip.nota_itinerario WHERE "FK_itinerario_id" = $1 ORDER BY orden`, [id])
+    ]);
+
+    const costos = costo.rows[0] || {};
+    const total = Number(costos.total_usd || 0);
+    const presupuestoTotal = fila.presupuesto_total_usd === null ? null : Number(fila.presupuesto_total_usd);
+    const distanciaTotal = Number(fila.distancia_total_km || 0);
+    const tiempoMinutos = Number(fila.tiempo_total_minutos || 0);
+    const estadias = ciudades.rows.map((ciudad) => ({
+        // Identificador para pedir la ficha con GET /destinos/:id; si la base no lo tiene, sale del catálogo.
+        idExterno: ciudad.identificador_externo || catalogo.buscarCiudad(ciudad.nombre, ciudad.pais)?.idExterno || null,
+        nombre: ciudad.nombre,
+        pais: ciudad.pais,
+        latitud: ciudad.latitud === null ? null : Number(ciudad.latitud),
+        longitud: ciudad.longitud === null ? null : Number(ciudad.longitud),
+        puntajeTuristico: ciudad.puntaje_turistico === null ? 50 : Number(ciudad.puntaje_turistico),
+        alojamientoEn: ciudad.alojamiento_en || ciudad.alojamiento || ciudad.nombre,
+        fechaInicio: ciudad.fecha_inicio?.toISOString?.().slice(0, 10) || String(ciudad.fecha_inicio || "").slice(0, 10),
+        fechaFin: ciudad.fecha_fin?.toISOString?.().slice(0, 10) || String(ciudad.fecha_fin || "").slice(0, 10),
+        dias: ciudad.fecha_inicio && ciudad.fecha_fin
+            ? Math.round((new Date(ciudad.fecha_fin).getTime() - new Date(ciudad.fecha_inicio).getTime()) / 86400000) + 1
+            : 0
+    }));
+    return {
+        id,
+        tipo: fila.tipo || "equilibrada",
+        titulo: fila.nombre,
+        recomendada: Boolean(fila.recomendada),
+        ciudades: estadias,
+        tramos: tramos.rows.map((tramo) => ({
+            origen: tramo.origen,
+            destino: tramo.destino,
+            tipo: tramo.tipo || "traslado",
+            transporte: tramo.transporte,
+            distanciaKm: Number(tramo.distancia_km),
+            tiempoHoras: Number(tramo.tiempo_minutos) / 60,
+            costoUsd: Number(tramo.costo_usd),
+            panoramico: Boolean(tramo.panoramico)
+        })),
+        calendario: calendario.rows.map((dia) => ({
+            numero: Number(dia.numero),
+            fecha: dia.fecha?.toISOString?.().slice(0, 10) || String(dia.fecha).slice(0, 10),
+            ciudad: dia.ciudad,
+            alojamiento: dia.alojamiento || dia.ciudad,
+            tipo: dia.tipo,
+            ...(dia.origen ? { origen: dia.origen, destino: dia.destino } : {})
+        })),
+        metricas: {
+            distanciaTotalKm: distanciaTotal,
+            tiempoTrasladosHoras: tiempoMinutos / 60,
+            cantidadTraslados: Number(fila.cantidad_traslados || tramos.rowCount),
+            cantidadCiudades: Number(fila.cantidad_ciudades || ciudades.rowCount),
+            cambiosAlojamiento: Number(fila.cambios_alojamiento),
+            puntajeTuristico: Number(fila.puntaje_turistico || 0),
+            aptitudTren: Number(fila.aptitud_tren || 0),
+            tramosPanoramicos: Number(fila.tramos_panoramicos || 0)
+        },
+        puntaje: Number(fila.puntaje || 0),
+        desglosePuntaje: Object.fromEntries(criterios.rows.map((item) => [item.criterio, Number(item.puntaje)])),
+        presupuesto: {
+            moneda: "USD",
+            categorias: {
+                transporte: Number(costos.transporte_usd || 0),
+                hospedaje: Number(costos.hospedaje_usd || 0),
+                alimentacion: Number(costos.alimentacion_usd || 0),
+                actividades: Number(costos.atracciones_usd || 0)
+            },
+            totalEstimado: total,
+            presupuestoTotal,
+            restanteEstimado: Number(fila.presupuesto_restante_usd || 0),
+            porcentajeUsado: Number(fila.porcentaje_usado || 0)
+        },
+        atribucionMapa: fila.atribucion_mapa,
+        metodoRuta: fila.metodo_ruta,
+        geometria: fila.geometria_geojson || {
+            type: "LineString",
+            coordinates: ciudades.rows.map((ciudad) => [Number(ciudad.longitud), Number(ciudad.latitud)])
+        },
+        esEstimacion: Boolean(fila.es_estimacion),
+        notas: notas.rows.map((nota) => nota.texto)
+    };
 };
 
 const armarViaje = async (cliente, id, usuarioId) => {
     const cabecera = await cliente.query(`
-        SELECT v.*, t.tipo AS transporte_tipo, pu.minimizar_costo AS perfil_ahorro,
-               pu.maximizar_turismo AS perfil_turismo, pv.minimizar_costo AS viaje_ahorro,
-               pv.maximizar_turismo AS viaje_turismo,
+        SELECT v.*, t.tipo AS transporte_tipo, to_jsonb(pu) AS preferencia_perfil,
+               to_jsonb(pv) AS preferencia_viaje,
                (SELECT i.id FROM smarttrip.itinerario i
                 WHERE i."FK_viaje_id" = v.id AND i.seleccionado = true LIMIT 1) AS itinerario_seleccionado_id
         FROM smarttrip.viaje v
@@ -116,31 +207,26 @@ const armarViaje = async (cliente, id, usuarioId) => {
 
     const [paises, destinos, itinerarios] = await Promise.all([
         cliente.query(`
-            SELECT p.nombre FROM smarttrip.viaje_pais vp
+            SELECT p.nombre, p.codigo_iso FROM smarttrip.viaje_pais vp
             JOIN smarttrip.pais p ON p.id = vp."FK_pais_id"
             WHERE vp."FK_viaje_id" = $1 ORDER BY p.nombre
         `, [id]),
         cliente.query(`
             SELECT d.id, d.nombre, d.identificador_externo, d.latitud, d.longitud, d."FK_pais_id",
-                   p.nombre AS pais, d.proveedor
+                   p.nombre AS pais, d.proveedor, d.puntaje_turistico, d.dias_sugeridos
             FROM smarttrip.viaje_destino vd
             JOIN smarttrip.destino d ON d.id = vd."FK_destino_id"
             JOIN smarttrip.pais p ON p.id = vd."FK_pais_id"
             WHERE vd."FK_viaje_id" = $1 ORDER BY vd.orden
         `, [id]),
         cliente.query(`
-            SELECT id, detalle_json FROM smarttrip.itinerario
+            SELECT * FROM smarttrip.itinerario
             WHERE "FK_viaje_id" = $1 ORDER BY generacion, id
         `, [id])
     ]);
 
-    const preferenciasViaje = fila.viaje_ahorro === null || fila.viaje_ahorro === undefined
-        ? prioridadesDesdeFila({ minimizar_costo: fila.perfil_ahorro, maximizar_turismo: fila.perfil_turismo })
-        : prioridadesDesdeFila({ minimizar_costo: fila.viaje_ahorro, maximizar_turismo: fila.viaje_turismo });
-    const alternativas = itinerarios.rows.map((item) => {
-        const detalle = item.detalle_json || {};
-        return { ...detalle, id: String(item.id) };
-    });
+    const preferenciasViaje = prioridades.desdeFila(fila.preferencia_viaje || fila.preferencia_perfil);
+    const alternativas = await Promise.all(itinerarios.rows.map((item) => armarItinerario(cliente, item)));
     const seleccionado = itinerarios.rows.find((item) => String(item.id) === String(fila.itinerario_seleccionado_id));
 
     return {
@@ -148,13 +234,16 @@ const armarViaje = async (cliente, id, usuarioId) => {
         usuarioId: String(fila.FK_usuario_id),
         nombre: fila.nombre,
         paises: paises.rows.map((pais) => pais.nombre),
+        paisesDetalle: paises.rows.map((pais) => ({ nombre: pais.nombre, codigo: pais.codigo_iso })),
         ciudades: destinos.rows.map((destino, indice) => ({
             idExterno: destino.identificador_externo,
             nombre: destino.nombre,
             pais: destino.pais,
             latitud: destino.latitud === null ? null : Number(destino.latitud),
             longitud: destino.longitud === null ? null : Number(destino.longitud),
-            puntajeTuristico: null,
+            // Cargados por el batch geográfico; null si la ciudad todavía no se procesó.
+            puntajeTuristico: destino.puntaje_turistico === null ? null : Number(destino.puntaje_turistico),
+            diasSugeridos: destino.dias_sugeridos === null ? null : Number(destino.dias_sugeridos),
             orden: indice
         })),
         fechaInicio: fila.fecha_inicio.toISOString ? fila.fecha_inicio.toISOString().slice(0, 10) : String(fila.fecha_inicio).slice(0, 10),
@@ -207,28 +296,34 @@ const listarPorUsuario = async (usuarioId) => {
 
 const buscarPorUsuario = (id, usuarioId) => armarViaje(pool, id, usuarioId);
 
-const guardar = async (viaje) => {
+// Guarda los datos editados del viaje. Solo reescribe países y ciudades, preferencias o transporte
+// cuando cambian (cambios.ruta / preferencias / transporte); renombrar un viaje pasó de unas 40
+// consultas a 8. Editar siempre invalida las alternativas generadas (DEF-29, RNF02).
+const guardar = async (viaje, cambios = { ruta: true, preferencias: true, transporte: true }) => {
     const cliente = await pool.connect();
     try {
         await cliente.query("BEGIN");
-        const transporteId = await obtenerTransporteId(cliente, viaje.transportePreferido);
+        const transporteId = cambios.transporte ? await obtenerTransporteId(cliente, viaje.transportePreferido) : null;
         const actualizado = await cliente.query(`
             UPDATE smarttrip.viaje SET
-                "FK_transporte_id" = $3, nombre = $4, fecha_inicio = $5, cantidad_dias = $6,
+                "FK_transporte_id" = CASE WHEN $10::boolean THEN $3 ELSE "FK_transporte_id" END,
+                nombre = $4, fecha_inicio = $5, cantidad_dias = $6,
                 presupuesto_usd = $7, cantidad_personas = $8, estado = $9, actualizado_en = now()
             WHERE id = $1 AND "FK_usuario_id" = $2
             RETURNING id
         `, [viaje.id, viaje.usuarioId, transporteId, viaje.nombre, viaje.fechaInicio, viaje.duracionDias,
-            viaje.presupuestoTotal ?? null, viaje.cantidadPersonas, viaje.estado || "borrador"]);
+            viaje.presupuestoTotal ?? null, viaje.cantidadPersonas, viaje.estado || "borrador", Boolean(cambios.transporte)]);
         if (!actualizado.rowCount) {
             await cliente.query("ROLLBACK");
             return null;
         }
         await cliente.query("DELETE FROM smarttrip.itinerario WHERE \"FK_viaje_id\" = $1", [viaje.id]);
-        await cliente.query("DELETE FROM smarttrip.viaje_destino WHERE \"FK_viaje_id\" = $1", [viaje.id]);
-        await cliente.query("DELETE FROM smarttrip.viaje_pais WHERE \"FK_viaje_id\" = $1", [viaje.id]);
-        await persistirPaisesYDestinos(cliente, viaje);
-        await guardarPreferenciasViaje(cliente, viaje);
+        if (cambios.ruta) {
+            await cliente.query("DELETE FROM smarttrip.viaje_destino WHERE \"FK_viaje_id\" = $1", [viaje.id]);
+            await cliente.query("DELETE FROM smarttrip.viaje_pais WHERE \"FK_viaje_id\" = $1", [viaje.id]);
+            await persistirPaisesYDestinos(cliente, viaje);
+        }
+        if (cambios.preferencias) await guardarPreferenciasViaje(cliente, viaje);
         const guardado = await armarViaje(cliente, viaje.id, viaje.usuarioId);
         await cliente.query("COMMIT");
         return guardado;
@@ -245,15 +340,6 @@ const eliminar = async (id, usuarioId) => {
         'DELETE FROM smarttrip.viaje WHERE id = $1 AND "FK_usuario_id" = $2', [id, usuarioId]
     );
     return resultado.rowCount > 0;
-};
-
-const distanciaKm = (a, b) => {
-    if (a.latitud === null || b.latitud === null || a.longitud === null || b.longitud === null) return 0;
-    const rad = (valor) => valor * Math.PI / 180;
-    const deltaLat = rad(b.latitud - a.latitud);
-    const deltaLon = rad(b.longitud - a.longitud);
-    const h = Math.sin(deltaLat / 2) ** 2 + Math.cos(rad(a.latitud)) * Math.cos(rad(b.latitud)) * Math.sin(deltaLon / 2) ** 2;
-    return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 };
 
 const guardarItinerarios = async (id, usuarioId, itinerarios) => {
@@ -279,28 +365,35 @@ const guardarItinerarios = async (id, usuarioId, itinerarios) => {
         }
         await cliente.query("DELETE FROM smarttrip.itinerario WHERE \"FK_viaje_id\" = $1", [id]);
 
-        const guardadas = [];
         for (let indice = 0; indice < itinerarios.length; indice++) {
             const alternativa = itinerarios[indice];
             const nombre = String(alternativa.titulo || alternativa.tipo || `Alternativa ${indice + 1}`).slice(0, 120);
             const destinosRuta = alternativa.ciudades || [];
+            const metricas = alternativa.metricas || {};
+            const presupuesto = alternativa.presupuesto || {};
             const fila = await cliente.query(`
                 INSERT INTO smarttrip.itinerario (
                     "FK_viaje_id", generacion, nombre, puntaje, puntaje_turistico,
-                    cambios_alojamiento, seleccionado
-                ) VALUES ($1, 1, $2, $3, $4, $5, false) RETURNING id
+                    cambios_alojamiento, seleccionado, tipo, recomendada,
+                    distancia_total_km, tiempo_total_minutos, cantidad_traslados,
+                    cantidad_ciudades, aptitud_tren, tramos_panoramicos,
+                    presupuesto_total_usd, presupuesto_restante_usd, porcentaje_usado,
+                    geometria_geojson, metodo_ruta, atribucion_mapa, es_estimacion
+                ) VALUES ($1, 1, $2, $3, $4, $5, false, $6, $7, $8, $9, $10,
+                    $11, $12, $13, $14, $15, $16, $17::jsonb, $18, $19, $20)
+                RETURNING id
             `, [id, nombre, alternativa.puntaje ?? null, alternativa.metricas?.puntajeTuristico ?? null,
-                Math.max(0, destinosRuta.length - 1)]);
+                metricas.cambiosAlojamiento ?? Math.max(0, destinosRuta.length - 1),
+                alternativa.tipo || "equilibrada", Boolean(alternativa.recomendada),
+                metricas.distanciaTotalKm ?? 0, Math.round((metricas.tiempoTrasladosHoras || 0) * 60),
+                metricas.cantidadTraslados ?? Math.max(0, destinosRuta.length - 1),
+                metricas.cantidadCiudades ?? destinosRuta.length, metricas.aptitudTren ?? 0,
+                metricas.tramosPanoramicos ?? 0, presupuesto.presupuestoTotal ?? null,
+                presupuesto.restanteEstimado ?? null, presupuesto.porcentajeUsado ?? null,
+                JSON.stringify(alternativa.geometria || null), alternativa.metodoRuta || null,
+                alternativa.atribucionMapa || null, alternativa.esEstimacion !== false]);
             const itinerarioId = String(fila.rows[0].id);
-            const detalle = { ...alternativa, id: itinerarioId };
-            await cliente.query("UPDATE smarttrip.itinerario SET detalle_json = $2::jsonb WHERE id = $1", [itinerarioId, JSON.stringify(detalle)]);
 
-            let totalHaversine = 0;
-            const distancias = destinosRuta.slice(1).map((destino, i) => {
-                const distancia = distanciaKm(destinosRuta[i], destino);
-                totalHaversine += distancia;
-                return distancia;
-            });
             for (let orden = 0; orden < destinosRuta.length; orden++) {
                 const destino = destinosRuta[orden];
                 const clave = `${catalogo.normalizar(destino.nombre)}|${catalogo.normalizar(destino.pais)}`;
@@ -323,37 +416,73 @@ const guardarItinerarios = async (id, usuarioId, itinerarios) => {
                 const destinoId = destinoIds.get(`${catalogo.normalizar(destino.nombre)}|${catalogo.normalizar(destino.pais)}`);
                 await cliente.query(`
                     INSERT INTO smarttrip.estadia (
-                        "FK_calendario_id", "FK_destino_id", orden, fecha_inicio, fecha_fin
-                    ) VALUES ($1, $2, $3, $4, $5)
-                `, [calendario.rows[0].id, destinoId, orden + 1, destino.fechaInicio, destino.fechaFin]);
+                        "FK_calendario_id", "FK_destino_id", orden, fecha_inicio, fecha_fin,
+                        alojamiento_en, "FK_destino_alojamiento_id"
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                `, [calendario.rows[0].id, destinoId, orden + 1, destino.fechaInicio, destino.fechaFin,
+                    destino.alojamientoEn || destino.nombre,
+                    destinoIds.get(`${catalogo.normalizar(destino.alojamientoEn || destino.nombre)}|${catalogo.normalizar(destino.pais)}`) || destinoId]);
             }
 
-            const metricas = alternativa.metricas || {};
-            const totalTiempoMinutos = Math.max(0, Math.round((metricas.tiempoTrasladosHoras || 0) * 60));
+            for (const dia of alternativa.calendario || []) {
+                const ciudadId = destinoIds.get(`${catalogo.normalizar(dia.ciudad)}|${catalogo.normalizar(destinosRuta.find((destino) => destino.nombre === dia.ciudad)?.pais)}`);
+                const alojamientoDestino = destinosRuta.find((destino) => destino.nombre === dia.alojamiento);
+                const alojamientoId = alojamientoDestino
+                    ? destinoIds.get(`${catalogo.normalizar(alojamientoDestino.nombre)}|${catalogo.normalizar(alojamientoDestino.pais)}`)
+                    : ciudadId;
+                const origenDestino = destinosRuta.find((destino) => destino.nombre === dia.origen);
+                const finDestino = destinosRuta.find((destino) => destino.nombre === dia.destino);
+                if (!ciudadId) throw new AppError(500, `No se encontró la ciudad del día ${dia.numero} del itinerario`);
+                await cliente.query(`
+                    INSERT INTO smarttrip.calendario_dia (
+                        "FK_calendario_id", numero, fecha, "FK_destino_id",
+                        "FK_destino_alojamiento_id", tipo, "FK_destino_origen_id", "FK_destino_fin_id"
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                `, [calendario.rows[0].id, dia.numero, dia.fecha, ciudadId, alojamientoId,
+                    dia.tipo || "estadia",
+                    origenDestino ? destinoIds.get(`${catalogo.normalizar(origenDestino.nombre)}|${catalogo.normalizar(origenDestino.pais)}`) : null,
+                    finDestino ? destinoIds.get(`${catalogo.normalizar(finDestino.nombre)}|${catalogo.normalizar(finDestino.pais)}`) : null]);
+            }
+
             for (let orden = 0; orden < destinosRuta.length - 1; orden++) {
-                const distancia = distancias[orden] || 0;
-                const proporcion = totalHaversine ? distancia / totalHaversine : 1 / (destinosRuta.length - 1);
-                const origenKey = `${catalogo.normalizar(destinosRuta[orden].nombre)}|${catalogo.normalizar(destinosRuta[orden].pais)}`;
-                const finKey = `${catalogo.normalizar(destinosRuta[orden + 1].nombre)}|${catalogo.normalizar(destinosRuta[orden + 1].pais)}`;
-                const costoTransporte = Number(alternativa.presupuesto?.categorias?.transporte || 0) / Math.max(1, destinosRuta.length - 1);
+                const tramoDetalle = alternativa.tramos?.[orden] || {};
+                const ciudadOrigen = destinosRuta.find((destino) => destino.nombre === tramoDetalle.origen) || destinosRuta[orden];
+                const ciudadFin = destinosRuta.find((destino) => destino.nombre === tramoDetalle.destino) || destinosRuta[orden + 1];
+                const origenKey = `${catalogo.normalizar(ciudadOrigen.nombre)}|${catalogo.normalizar(ciudadOrigen.pais)}`;
+                const finKey = `${catalogo.normalizar(ciudadFin.nombre)}|${catalogo.normalizar(ciudadFin.pais)}`;
                 await cliente.query(`
                     INSERT INTO smarttrip.tramo (
                         "FK_itinerario_id", "FK_destino_origen_id", "FK_destino_fin_id",
-                        "FK_transporte_id", orden, distancia_km, tiempo_minutos, costo_usd, geometria_geojson
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL)
+                        "FK_transporte_id", orden, distancia_km, tiempo_minutos, costo_usd,
+                        geometria_geojson, tipo, panoramico
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10)
                 `, [itinerarioId, destinoIds.get(origenKey), destinoIds.get(finKey), transporteId,
-                    orden + 1, distancia, Math.round(totalTiempoMinutos * proporcion), costoTransporte]);
+                    orden + 1, tramoDetalle.distanciaKm || 0,
+                    Math.round((tramoDetalle.tiempoHoras || 0) * 60), tramoDetalle.costoUsd || 0,
+                    tramoDetalle.tipo || "traslado", Boolean(tramoDetalle.panoramico)]);
             }
 
-            const categorias = alternativa.presupuesto?.categorias || {};
+            const categorias = presupuesto.categorias || {};
+            // total_usd es una columna generada: la base la calcula sumando las cuatro categorías.
             await cliente.query(`
                 INSERT INTO smarttrip.costo (
-                    "FK_itinerario_id", transporte_usd, hospedaje_usd, alimentacion_usd, atracciones_usd, total_usd
-                ) VALUES ($1, $2, $3, $4, $5, $6)
+                    "FK_itinerario_id", transporte_usd, hospedaje_usd, alimentacion_usd, atracciones_usd
+                ) VALUES ($1, $2, $3, $4, $5)
             `, [itinerarioId, categorias.transporte || 0, categorias.hospedaje || 0,
-                categorias.alimentacion || 0, categorias.actividades || 0,
-                alternativa.presupuesto?.totalEstimado ?? null]);
-            guardadas.push(detalle);
+                categorias.alimentacion || 0, categorias.actividades || 0]);
+
+            for (const [criterio, puntaje] of Object.entries(alternativa.desglosePuntaje || {})) {
+                await cliente.query(`
+                    INSERT INTO smarttrip.criterio_itinerario ("FK_itinerario_id", criterio, puntaje)
+                    VALUES ($1, $2, $3)
+                `, [itinerarioId, criterio, puntaje]);
+            }
+            for (let orden = 0; orden < (alternativa.notas || []).length; orden++) {
+                await cliente.query(`
+                    INSERT INTO smarttrip.nota_itinerario ("FK_itinerario_id", orden, texto)
+                    VALUES ($1, $2, $3)
+                `, [itinerarioId, orden + 1, alternativa.notas[orden]]);
+            }
         }
         await cliente.query('UPDATE smarttrip.viaje SET estado = $2, actualizado_en = now() WHERE id = $1', [id, "alternativas_generadas"]);
         await cliente.query("COMMIT");

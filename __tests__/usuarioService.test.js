@@ -184,34 +184,62 @@ describe("usuarioService", () => {
   // ── confirmarCorreo ─────────────────────────────────────────────────────────
   describe("confirmarCorreo", () => {
 
-    it("debería verificar el correo del usuario con token válido", async () => {
-      const verificacion = {
-        usuarioId: 1,
-        usadoEn: null,
-        venceEn: Date.now() + 9999999
-      };
-      repository.buscarVerificacion.mockResolvedValue(verificacion);
-      repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK, correo_verificado_en: null });
-      repository.guardarUsuario.mockResolvedValue();
-      repository.guardarVerificacion.mockResolvedValue();
+    it("debería confirmar cuenta y token en una sola operación del repositorio (DEF-04)", async () => {
+      repository.confirmarVerificacion.mockResolvedValue({ id: "1", correo: "ana@ejemplo.com" });
 
       const resultado = await usuarioService.confirmarCorreo("token_valido");
 
-      expect(resultado).toHaveProperty("id", 1);
-      expect(resultado).toHaveProperty("correo", "ana@ejemplo.com");
+      expect(resultado).toEqual({ id: "1", correo: "ana@ejemplo.com" });
+      expect(repository.confirmarVerificacion).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f]{64}$/));
+      // Ya no se guarda el usuario y después el token por separado (no era atómico).
+      expect(repository.guardarUsuario).not.toHaveBeenCalled();
+      expect(repository.guardarVerificacion).not.toHaveBeenCalled();
     });
 
-    it("debería lanzar TOKEN_INVALIDO si el token ya fue usado", async () => {
-      const verificacionUsada = {
-        usuarioId: 1,
-        usadoEn: Date.now() - 1000, // ya fue usado
-        venceEn: Date.now() + 9999999
-      };
-      repository.buscarVerificacion.mockResolvedValue(verificacionUsada);
+    it("debería lanzar TOKEN_INVALIDO si el token no existe, venció o ya fue usado", async () => {
+      repository.confirmarVerificacion.mockResolvedValue(null);
 
       await expect(
         usuarioService.confirmarCorreo("token_ya_usado")
       ).rejects.toMatchObject({ codigo: "TOKEN_INVALIDO" });
+    });
+  });
+
+  // ── actualizarPerfil: cambio de correo (DEF-20) ─────────────────────────────
+  describe("actualizarPerfil", () => {
+
+    it("debería cambiar el correo con la contraseña actual y cerrar las demás sesiones", async () => {
+      repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+      bcrypt.compare.mockResolvedValue(true);
+      repository.guardarUsuario.mockResolvedValue();
+      repository.revocarSesionesUsuario.mockResolvedValue();
+
+      const perfil = await usuarioService.actualizarPerfil(1, { correo: "nuevo@ejemplo.com", contrasenaActual: "actual" }, "token_sesion");
+
+      expect(perfil).toHaveProperty("correo", "nuevo@ejemplo.com");
+      expect(repository.guardarUsuario).toHaveBeenCalledWith(expect.objectContaining({ correo: "nuevo@ejemplo.com" }));
+      expect(repository.revocarSesionesUsuario).toHaveBeenCalledWith(1, expect.stringMatching(/^[0-9a-f]{64}$/));
+    });
+
+    it("debería rechazar el cambio de correo si la contraseña actual no coincide", async () => {
+      repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+      bcrypt.compare.mockResolvedValue(false);
+
+      await expect(
+        usuarioService.actualizarPerfil(1, { correo: "nuevo@ejemplo.com", contrasenaActual: "mal" }, "token")
+      ).rejects.toMatchObject({ codigo: "CONTRASENA_ACTUAL_INCORRECTA" });
+      expect(repository.guardarUsuario).not.toHaveBeenCalled();
+    });
+
+    it("no debería pedir contraseña ni cerrar sesiones si solo cambia el nombre", async () => {
+      repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+      repository.guardarUsuario.mockResolvedValue();
+
+      const perfil = await usuarioService.actualizarPerfil(1, { nombre: "Ana P." }, "token");
+
+      expect(perfil).toHaveProperty("nombre", "Ana P.");
+      expect(bcrypt.compare).not.toHaveBeenCalled();
+      expect(repository.revocarSesionesUsuario).not.toHaveBeenCalled();
     });
   });
 
@@ -243,4 +271,80 @@ describe("usuarioService", () => {
     });
   });
 
+
+  // ── Casos borde agregados para cubrir todas las ramas ──────────────────────
+  describe("casos borde", () => {
+    const sinVerificar = { ...USUARIO_MOCK, correo_verificado_en: null };
+
+    it("obtenerUsuarioDeSesion devuelve null si la cuenta no está verificada", async () => {
+      repository.buscarSesion.mockResolvedValue({ usuarioId: 1, venceEn: Date.now() + 60000 });
+      repository.buscarPorId.mockResolvedValue(sinVerificar);
+      await expect(usuarioService.obtenerUsuarioDeSesion("t")).resolves.toBeNull();
+    });
+
+    describe("reenviarVerificacion", () => {
+      it("no hace nada si la cuenta no existe o ya está verificada", async () => {
+        repository.buscarPorCorreo.mockResolvedValueOnce(null).mockResolvedValueOnce(USUARIO_MOCK);
+        await expect(usuarioService.reenviarVerificacion("x@y.com")).resolves.toBeNull();
+        await expect(usuarioService.reenviarVerificacion("ana@ejemplo.com")).resolves.toBeNull();
+        expect(repository.guardarVerificacion).not.toHaveBeenCalled();
+      });
+
+      it("revoca los tokens anteriores y genera uno nuevo", async () => {
+        repository.buscarPorCorreo.mockResolvedValue(sinVerificar);
+        const resultado = await usuarioService.reenviarVerificacion(" ANA@ejemplo.com ");
+        expect(repository.buscarPorCorreo).toHaveBeenCalledWith("ana@ejemplo.com");
+        expect(repository.revocarVerificacionesUsuario).toHaveBeenCalledWith(1);
+        expect(resultado.token).toMatch(/^[a-f0-9]{64}$/);
+        expect(repository.guardarVerificacion).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ usuarioId: 1, usadoEn: null }));
+      });
+    });
+
+    describe("actualizarPerfil", () => {
+      it("falla si el usuario no existe o no está verificado", async () => {
+        repository.buscarPorId.mockResolvedValueOnce(null).mockResolvedValueOnce(sinVerificar);
+        await expect(usuarioService.actualizarPerfil(1, {})).rejects.toMatchObject({ codigo: "USUARIO_NO_ENCONTRADO" });
+        await expect(usuarioService.actualizarPerfil(1, {})).rejects.toMatchObject({ codigo: "USUARIO_NO_ENCONTRADO" });
+      });
+
+      it("rechaza el cambio de correo sin contraseña", async () => {
+        repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+        bcrypt.compare.mockResolvedValue(false);
+        await expect(usuarioService.actualizarPerfil(1, { correo: "nuevo@ejemplo.com" }))
+          .rejects.toMatchObject({ codigo: "CONTRASENA_ACTUAL_INCORRECTA" });
+        expect(bcrypt.compare).toHaveBeenCalledWith("", expect.any(String));
+      });
+
+      it("cambia correo, transporte y prioridades y cierra las otras sesiones", async () => {
+        repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+        bcrypt.compare.mockResolvedValue(true);
+        const perfil = await usuarioService.actualizarPerfil(1, {
+          correo: "nuevo@ejemplo.com", contrasenaActual: "clave", transportePreferido: "tren", prioridades: { ahorro: 100 }
+        }, "token-actual");
+        expect(perfil).toMatchObject({
+          correo: "nuevo@ejemplo.com", preferencias: { transportePreferido: "tren", prioridades: { ahorro: 100 } }
+        });
+        expect(repository.guardarUsuario).toHaveBeenCalledWith(expect.objectContaining({ transporte_preferido: "tren" }));
+        expect(repository.revocarSesionesUsuario).toHaveBeenCalledWith(1, expect.stringMatching(/^[a-f0-9]{64}$/));
+      });
+
+      it("sin token de sesión no revoca sesiones", async () => {
+        repository.buscarPorId.mockResolvedValue({ ...USUARIO_MOCK });
+        bcrypt.compare.mockResolvedValue(true);
+        await usuarioService.actualizarPerfil(1, { correo: "nuevo@ejemplo.com", contrasenaActual: "clave" });
+        expect(repository.revocarSesionesUsuario).not.toHaveBeenCalled();
+      });
+    });
+
+    it("cambiarContrasena falla si el usuario no existe", async () => {
+      repository.buscarPorId.mockResolvedValue(null);
+      await expect(usuarioService.cambiarContrasena(1, "a", "b", "t")).rejects.toMatchObject({ codigo: "USUARIO_NO_ENCONTRADO" });
+    });
+
+    it("cerrarSesion elimina la sesión por su hash", async () => {
+      repository.eliminarSesion.mockResolvedValue(true);
+      await expect(usuarioService.cerrarSesion("t")).resolves.toBe(true);
+      expect(repository.eliminarSesion).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/));
+    });
+  });
 });
