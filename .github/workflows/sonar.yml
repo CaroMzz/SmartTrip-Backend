@@ -1,5 +1,7 @@
 # Corre las pruebas con coverage y manda el resultado a SonarCloud.
 # Requiere el secret SONAR_TOKEN (SonarCloud → My Account → Security) en el repositorio.
+# Solo corre en FedericoKnopf/SmartTrip-Backend, que es donde está el proyecto de SonarCloud;
+# en el repo original (CaroMzz) el job queda "Skipped" y no bloquea los merges.
 name: SonarCloud
 
 on:
@@ -11,6 +13,7 @@ on:
 
 jobs:
   sonar:
+    if: github.repository == 'FedericoKnopf/SmartTrip-Backend'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
