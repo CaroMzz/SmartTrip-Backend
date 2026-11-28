@@ -5,6 +5,7 @@ const AppError = require("./appError");
 const routingService = require("./routingService");
 const catalogoDestinos = require("./catalogoDestinos");
 const prioridadesUsuario = require("./prioridades");
+const nivelPrecios = require("./nivelPrecios");
 const { TRANSPORTES } = require("./transportes");
 const zonasTerrestres = require("./zonasTerrestres");
 
@@ -103,11 +104,12 @@ const repartirDias = (totalDias, ciudades, peso) => {
 };
 
 // Formas de repartir los días: todas usan los días sugeridos de la ciudad (si el batch los cargó)
-// y se diferencian en cuánto pesa el puntaje turístico.
+// y se diferencian en cuánto pesan el puntaje turístico o el nivel de precios del país.
 const REPARTOS = {
     uniforme: () => 1,
     turistico: (ciudad) => (ciudad.puntajeTuristico ?? 50) / 50,
-    muy_turistico: (ciudad) => ((ciudad.puntajeTuristico ?? 50) / 50) ** 1.5
+    muy_turistico: (ciudad) => ((ciudad.puntajeTuristico ?? 50) / 50) ** 1.5,
+    economico: (ciudad) => 1 / nivelPrecios.multiplicador(ciudad)
 };
 
 const pesoDias = (reparto) => (ciudad) => (ciudad.diasSugeridos ?? 1) * REPARTOS[reparto](ciudad);
@@ -140,16 +142,25 @@ const armarTramos = (orden, transporte, conExcursiones) => {
     return { tramos, alojamientos };
 };
 
-const calcularCostos = (viaje, distanciaKm) => {
+// Cada día se cobra según el nivel de precios de su país (services/nivelPrecios.js): el hospedaje,
+// en la ciudad donde se duerme (con excursiones, la base); la comida y las actividades, en la ciudad
+// que se visita. El último día no suma noche de hotel.
+const calcularCostos = (viaje, distanciaKm, { orden, dias, alojamientos }) => {
     const tasas = config.costosReferenciales;
-    const diasPersonas = viaje.duracionDias * viaje.cantidadPersonas;
-    const nochesPersonas = Math.max(0, viaje.duracionDias - 1) * viaje.cantidadPersonas;
-    const transporte = TRANSPORTES[viaje.transportePreferido].costo(distanciaKm, viaje.cantidadPersonas);
+    const personas = viaje.cantidadPersonas;
+    let hospedaje = 0;
+    let porDia = 0;
+    orden.forEach((ciudad, i) => {
+        const noches = i === orden.length - 1 ? dias[i] - 1 : dias[i];
+        hospedaje += noches * personas * tasas.alojamientoPorPersonaNocheUsd * nivelPrecios.multiplicador(alojamientos[i]);
+        porDia += dias[i] * personas * nivelPrecios.multiplicador(ciudad);
+    });
+    const transporte = TRANSPORTES[viaje.transportePreferido].costo(distanciaKm, personas);
     const categorias = {
-        hospedaje: redondear(nochesPersonas * tasas.alojamientoPorPersonaNocheUsd),
-        alimentacion: redondear(diasPersonas * tasas.comidaPorPersonaDiaUsd),
+        hospedaje: redondear(hospedaje),
+        alimentacion: redondear(porDia * tasas.comidaPorPersonaDiaUsd),
         transporte: redondear(transporte),
-        actividades: redondear(diasPersonas * tasas.actividadesPorPersonaDiaUsd)
+        actividades: redondear(porDia * tasas.actividadesPorPersonaDiaUsd)
     };
     const total = redondear(Object.values(categorias).reduce((suma, item) => suma + item, 0));
     return { categorias, total };
@@ -167,7 +178,7 @@ const evaluarCandidato = (viaje, orden, conExcursiones, reparto) => {
         orden, dias, tramos, alojamientos, conExcursiones, reparto,
         clave: [...orden.map((ciudad) => ciudad.nombre), "|", ...dias, "|", ...alojamientos.map((c) => c.nombre)].join(","),
         criterios: {
-            costo: calcularCostos(viaje, distanciaKm).total,
+            costo: calcularCostos(viaje, distanciaKm, { orden, dias, alojamientos }).total,
             distanciaKm,
             tiempoHoras: tramos.reduce((total, tramo) => total + tramo.tiempoHoras, 0),
             puntajeTuristico: orden.reduce((suma, ciudad, i) => suma + (ciudad.puntajeTuristico ?? 50) * dias[i], 0)
@@ -333,7 +344,7 @@ const crearAlternativa = async (viaje, candidato, tipo, titulo, mejores) => {
         tiempoHoras: tramo.distanciaKm / aproximadoKm * rutaReal.duracionHoras
     } : tramo);
     const distanciaKm = tramos.reduce((total, tramo) => total + tramo.distanciaKm, 0);
-    const costos = calcularCostos(viaje, distanciaKm);
+    const costos = calcularCostos(viaje, distanciaKm, candidato);
     const criterios = {
         ...candidato.criterios,
         costo: costos.total,
@@ -401,6 +412,7 @@ const crearAlternativa = async (viaje, candidato, tipo, titulo, mejores) => {
                 ? "Para auto, la distancia y el tiempo siguen una ruta vial de OpenRouteService."
                 : "La distancia une coordenadas en línea aproximada; no es una ruta de navegación.",
             "Tiempos y costos usan parámetros configurables del backend; no son cotizaciones ni disponibilidad en tiempo real.",
+            "Hospedaje, comida y actividades se ajustan al nivel de precios de cada país (Banco Mundial).",
             ...(candidato.conExcursiones && tramos.some((tramo) => tramo.tipo === "excursion")
                 ? [`Las ciudades a menos de ${config.radioExcursionKm} km del alojamiento se visitan como excursión de día.`]
                 : [])

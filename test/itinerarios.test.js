@@ -242,3 +242,45 @@ test("en avión ignora 'tren sobre avión' y lo avisa en las notas", async () =>
         assert.ok(alternativa.notas.includes('Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".'));
     }
 });
+
+// ---------- Nivel de precios por país ----------
+
+const parisEspanaLisboa = (prioridades) => viajeDePrueba({
+    paises: ["Francia", "Espana", "Portugal"],
+    ciudades: [
+        { ...ciudad("Paris", "Francia", 48.8566, 2.3522), puntajeTuristico: 98, diasSugeridos: 4 },
+        { ...ciudad("Niza", "Francia", 43.7102, 7.262), puntajeTuristico: 75, diasSugeridos: 2 },
+        { ...ciudad("Barcelona", "Espana", 41.3851, 2.1734), puntajeTuristico: 88, diasSugeridos: 3 },
+        { ...ciudad("Madrid", "Espana", 40.4168, -3.7038), puntajeTuristico: 80, diasSugeridos: 3 },
+        { ...ciudad("Lisboa", "Portugal", 38.7223, -9.1393), puntajeTuristico: 82, diasSugeridos: 3 }
+    ],
+    duracionDias: 14,
+    presupuestoTotal: 8000,
+    prioridades
+});
+
+test("con ciudades caras y baratas, ahorro y atractivos recomiendan itinerarios distintos", async () => {
+    viajeGuardado = parisEspanaLisboa(soloPrioridad("ahorro"));
+    const [porAhorro] = await itinerarioService.generar("1", "1");
+    viajeGuardado = parisEspanaLisboa(soloPrioridad("atractivos"));
+    const [porAtractivos] = await itinerarioService.generar("1", "1");
+
+    assert.ok(porAhorro.presupuesto.totalEstimado < porAtractivos.presupuesto.totalEstimado);
+    assert.ok(porAtractivos.metricas.puntajeTuristico > porAhorro.metricas.puntajeTuristico);
+    const diasEnParis = (alternativa) => alternativa.calendario.filter((dia) => dia.ciudad === "Paris").length;
+    assert.ok(diasEnParis(porAtractivos) > diasEnParis(porAhorro), "priorizando atractivos debería pasar más días en París");
+});
+
+test("el mismo viaje cuesta más en un país caro que en uno barato", async () => {
+    const enPais = (nombre, pais, latitud, longitud, nombre2, latitud2, longitud2) => viajeDePrueba({
+        paises: [pais],
+        ciudades: [ciudad(nombre, pais, latitud, longitud), ciudad(nombre2, pais, latitud2, longitud2)],
+        transportePreferido: "avion",
+        presupuestoTotal: 100000
+    });
+    viajeGuardado = enPais("Zurich", "Suiza", 47.3769, 8.5417, "Ginebra", 46.2044, 6.1432);
+    const [suiza] = await itinerarioService.generar("1", "1");
+    viajeGuardado = enPais("Bangkok", "Tailandia", 13.7563, 100.5018, "Chiang Mai", 18.7883, 98.9853);
+    const [tailandia] = await itinerarioService.generar("1", "1");
+    assert.ok(suiza.presupuesto.categorias.hospedaje > 3 * tailandia.presupuesto.categorias.hospedaje);
+});
