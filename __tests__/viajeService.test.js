@@ -447,4 +447,214 @@ describe("viajeService", () => {
             });
         });
     });
+
+    // ── Casos borde agregados para cubrir todas las ramas ──────────────────────
+    describe("validaciones de detalle", () => {
+        const base = {
+            nombre: "Viaje", paises: ["Italia"], ciudadesObligatorias: ["Roma"], fechaInicio: "2027-06-01",
+            duracionDias: 3, cantidadPersonas: 1
+        };
+        const errorEn = async (cambios) => {
+            const error = await viajeService.crear(usuarioId, { ...base, ...cambios }).catch((e) => e);
+            expect(error).toBeInstanceOf(AppError);
+            return error.detalles;
+        };
+
+        beforeEach(() => {
+            repository.crear.mockImplementation(async (viaje) => ({ ...viaje, id: "v" }));
+        });
+
+        it("rechaza un cuerpo vacío", async () => {
+            await expect(viajeService.crear(usuarioId, {})).rejects.toMatchObject({ message: "Indicá al menos un campo para guardar" });
+        });
+
+        it("acepta países como objetos del autocompletado", async () => {
+            const invalido = await viajeService.crear(usuarioId, { ...base, paises: [{ nombre: "Italia", codigo: "IT" }, null] }).catch((e) => e);
+            expect(invalido.detalles.paises).toBe("Indicá entre 1 y 10 países");
+            const valido = await viajeService.crear(usuarioId, { ...base, paises: [{ nombre: "Italia", codigo: "IT" }] });
+            expect(valido.paises).toEqual(["Italia"]);
+        });
+
+        it.each([
+            ["nombre", { nombre: 5 }],
+            ["paises", { paises: "Italia" }],
+            ["duracionDias", { duracionDias: 0 }],
+            ["cantidadPersonas", { cantidadPersonas: 21 }],
+            ["presupuestoTotal", { presupuestoTotal: "mucho" }],
+            ["presupuestoTotal", { presupuestoTotal: -1 }],
+            ["moneda", { moneda: "PESOS" }],
+            ["moneda", { moneda: 1 }],
+            ["transportePreferido", { transportePreferido: "barco" }],
+            ["prioridades", { prioridades: { ahorro: 10 } }],
+            ["fechaInicio", { fechaInicio: "2027-02-30" }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [""] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [null] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [[1]] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: 5 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", pais: "x".repeat(101) }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: 10 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", longitud: 10 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: "abc", longitud: 10 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: 10, longitud: "abc" }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: 100, longitud: 10 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: -100, longitud: 10 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: 10, longitud: 200 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", latitud: 10, longitud: -200 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", puntajeTuristico: 1.5 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", puntajeTuristico: -1 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", puntajeTuristico: 101 }] }],
+            ["ciudadesObligatorias", { ciudadesObligatorias: [{ nombre: "Roma", idExterno: "local-IT-nada" }] }]
+        ])("informa el error en %s (%#)", async (campo, cambios) => {
+            expect(await errorEn(cambios)).toHaveProperty(campo);
+        });
+
+        it("normaliza las ciudades del catálogo y detecta repetidas", async () => {
+            const repetidas = await viajeService.crear(usuarioId, {
+                ...base,
+                ciudadesObligatorias: [
+                    { nombre: "Roma", pais: "  ", latitud: "", longitud: null, puntajeTuristico: null },
+                    { nombre: "Roma", pais: "Italia", idExterno: "x".repeat(81), puntajeTuristico: 70 }
+                ]
+            }).catch((e) => e);
+            expect(repetidas.detalles.ciudadesObligatorias).toBe("No repitas ciudades en el recorrido");
+
+            const valido = await viajeService.crear(usuarioId, {
+                ...base,
+                ciudadesObligatorias: [
+                    { nombre: "Roma", pais: "  ", latitud: "", longitud: null, puntajeTuristico: null },
+                    { idExterno: "local-IT-venecia", nombre: "Venecia", puntajeTuristico: 80 }
+                ]
+            });
+            expect(valido.ciudadesObligatorias).toEqual([
+                expect.objectContaining({ nombre: "Roma", puntajeTuristico: null, orden: 0 }),
+                expect.objectContaining({ nombre: "Venecia", puntajeTuristico: 80, orden: 1 })
+            ]);
+        });
+
+        it("guarda moneda en mayúsculas y redondea el presupuesto", async () => {
+            const viaje = await viajeService.crear(usuarioId, { ...base, moneda: "eur", presupuestoTotal: 10.555 });
+            expect(viaje).toMatchObject({ moneda: "EUR", presupuestoTotal: 10.56 });
+        });
+    });
+
+    describe("ciudades externas", () => {
+        const base = { nombre: "Viaje", paises: ["Argentina"], fechaInicio: "2027-06-01", duracionDias: 3, cantidadPersonas: 1 };
+        const lugar = { idExterno: "osm-R-1", nombre: "Tandil", pais: "Argentina", latitud: -37.3, longitud: -59.1, wikiDataId: "Q1" };
+
+        beforeEach(() => {
+            repository.crear.mockImplementation(async (viaje) => ({ ...viaje, id: "v" }));
+        });
+        afterEach(() => jest.restoreAllMocks());
+
+        it("verifica por nombre una ciudad escrita como texto y completa coordenadas y wikidata", async () => {
+            jest.spyOn(destinoService, "verificarCiudadPorNombre").mockResolvedValue(lugar);
+            const viaje = await viajeService.crear(usuarioId, { ...base, ciudadesObligatorias: ["Tandil"] });
+            expect(viaje.ciudadesObligatorias[0]).toMatchObject({ nombre: "Tandil", idExterno: "osm-R-1", latitud: -37.3, wikiDataId: "Q1" });
+        });
+
+        it("respeta el id de wikidata enviado si OpenStreetMap no trae uno", async () => {
+            jest.spyOn(destinoService, "verificarCiudadPorNombre").mockResolvedValue({ ...lugar, wikiDataId: null });
+            const viaje = await viajeService.crear(usuarioId, {
+                ...base, ciudadesObligatorias: [{ nombre: "Tandil", wikiDataId: "Q99", latitud: -37, longitud: -59 }]
+            });
+            expect(viaje.ciudadesObligatorias[0]).toMatchObject({ wikiDataId: "Q99", latitud: -37, longitud: -59 });
+        });
+
+        it("trata como externa una ciudad del catálogo enviada con id de OpenStreetMap", async () => {
+            const verificar = jest.spyOn(destinoService, "verificarCiudadExterna").mockResolvedValue({ ...lugar, nombre: "Roma", pais: "Italia" });
+            await viajeService.crear(usuarioId, {
+                ...base, paises: ["Italia"], ciudadesObligatorias: [{ nombre: "Roma", pais: "Italia", idExterno: "osm-N-5", wikiDataId: "no" }]
+            });
+            expect(verificar).toHaveBeenCalledWith(expect.objectContaining({ idExterno: "osm-N-5", wikiDataId: null }));
+        });
+
+        it("descarta ids externos con formato desconocido", async () => {
+            const porNombre = jest.spyOn(destinoService, "verificarCiudadPorNombre").mockResolvedValue(lugar);
+            await viajeService.crear(usuarioId, { ...base, ciudadesObligatorias: [{ nombre: "Tandil", idExterno: "otro-1" }] });
+            expect(porNombre).toHaveBeenCalledWith(expect.objectContaining({ idExterno: null }));
+        });
+
+        it("responde 503 si OpenStreetMap no responde", async () => {
+            jest.spyOn(destinoService, "verificarCiudadPorNombre").mockRejectedValue(new Error("timeout"));
+            await expect(viajeService.crear(usuarioId, { ...base, ciudadesObligatorias: ["Tandil"] })).rejects.toMatchObject({ status: 503 });
+        });
+
+        it("al editar reutiliza los datos de una ciudad externa ya guardada", async () => {
+            const verificar = jest.spyOn(destinoService, "verificarCiudadExterna");
+            const guardada = { ...lugar, orden: 0 };
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeBaseMock, paises: ["Argentina"], ciudades: [guardada], transportePreferido: null });
+            repository.guardar.mockImplementation(async (viaje) => viaje);
+            const viaje = await viajeService.actualizar(usuarioId, "viaje-1", {
+                ciudadesObligatorias: [{ idExterno: "osm-R-1", nombre: "tandil", latitud: 0, longitud: 0 }]
+            });
+            expect(viaje.ciudadesObligatorias[0]).toMatchObject({ nombre: "Tandil", latitud: -37.3 });
+            expect(verificar).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("transporte según las ciudades", () => {
+        const lejanas = {
+            nombre: "Viaje", paises: ["Japon", "Espana"], ciudadesObligatorias: ["Tokio", "Madrid"],
+            fechaInicio: "2027-06-01", duracionDias: 3, cantidadPersonas: 1
+        };
+
+        it("rechaza un transporte terrestre elegido entre ciudades sin conexión", async () => {
+            await expect(viajeService.crear(usuarioId, { ...lejanas, transportePreferido: "tren" }))
+                .rejects.toMatchObject({ status: 422, detalles: { transportePreferido: expect.stringMatching(/solo se puede hacer en avión/) } });
+        });
+
+        it("borra el transporte guardado si las nuevas ciudades no lo admiten", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeBaseMock });
+            repository.guardar.mockImplementation(async (viaje) => viaje);
+            const viaje = await viajeService.actualizar(usuarioId, "viaje-1", { paises: lejanas.paises, ciudadesObligatorias: lejanas.ciudadesObligatorias });
+            expect(viaje.transportePreferido).toBeNull();
+            expect(viaje.transportesDisponibles).toEqual(["avion"]);
+        });
+    });
+
+    describe("vista pública y cambios", () => {
+        it("completa los valores por defecto y el costo del itinerario elegido", async () => {
+            repository.listarPorUsuario.mockResolvedValue([{
+                id: "v", nombre: "x", paises: ["Francia", "Narnia"], ciudades: [], fechaInicio: "2027-01-01", duracionDias: 2,
+                cantidadPersonas: 1, estado: "borrador", itinerarioSeleccionadoId: "i1",
+                itinerarios: [{ id: "i1", presupuesto: { totalEstimado: 900 } }]
+            }]);
+            const [viaje] = await viajeService.listar(usuarioId);
+            expect(viaje).toMatchObject({
+                paisesDetalle: [{ nombre: "Francia", codigo: "FR" }, { nombre: "Narnia", codigo: null }],
+                presupuestoTotal: null, moneda: "USD", transportePreferido: null, costoEstimado: 900, itinerarioSeleccionadoId: "i1"
+            });
+            expect(viaje.itinerarios).toBeUndefined();
+        });
+
+        it("tolera viajes guardados sin países, ciudades ni preferencias al calcular qué cambió", async () => {
+            const actual = { ...viajeBaseMock, paises: undefined, ciudades: undefined, prioridades: undefined, transportePreferido: undefined };
+            repository.buscarPorUsuario.mockResolvedValue(actual);
+            repository.guardar.mockImplementation(async (viaje) => viaje);
+            await viajeService.actualizar(usuarioId, "viaje-1", { paises: ["Italia"], ciudadesObligatorias: ["Roma"] });
+            expect(repository.guardar).toHaveBeenCalledWith(expect.anything(), { ruta: true, preferencias: false, transporte: false });
+        });
+
+        it("configurar responde 404 o 400 según corresponda", async () => {
+            repository.buscarPorUsuario.mockResolvedValueOnce(null);
+            await expect(viajeService.configurar(usuarioId, "x", { moneda: "USD" })).rejects.toMatchObject({ status: 404 });
+            repository.buscarPorUsuario.mockResolvedValueOnce({ ...viajeBaseMock });
+            await expect(viajeService.configurar(usuarioId, "x", {})).rejects.toMatchObject({ status: 400 });
+        });
+    });
+
+    describe("vista pública de un viaje mínimo", () => {
+        const minimo = { id: "v", nombre: "x", ciudades: [], fechaInicio: "2027-01-01", duracionDias: 1, cantidadPersonas: 1, estado: "borrador" };
+
+        it("usa listas vacías si faltan países e itinerarios", async () => {
+            repository.buscarPorUsuario.mockResolvedValue(minimo);
+            await expect(viajeService.obtener(usuarioId, "v")).resolves.toMatchObject({ paisesDetalle: [], itinerarios: [] });
+        });
+
+        it("sin itinerario elegido el costo estimado es null", async () => {
+            repository.listarPorUsuario.mockResolvedValue([minimo]);
+            const [viaje] = await viajeService.listar(usuarioId);
+            expect(viaje.costoEstimado).toBeNull();
+        });
+    });
 });

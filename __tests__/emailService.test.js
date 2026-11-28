@@ -65,4 +65,67 @@ describe("emailService", () => {
             expect(mailOptions.html).toContain("Carla &amp; Lucas &lt;Test&gt;");
         });
     });
+
+    describe("configuración y Brevo", () => {
+        const config = require("../config");
+        const original = { ...config };
+        const datos = { correo: "ana@mail.com", nombre: "Ana", token: "t" };
+
+        afterEach(() => Object.assign(config, original, { brevoApiKey: undefined }));
+
+        it("no está configurado si falta cualquier dato de SMTP y no hay Brevo", async () => {
+            for (const campo of ["smtpHost", "smtpUser", "smtpPassword", "smtpFrom"]) {
+                Object.assign(config, original, { [campo]: "" });
+                expect(emailService.estaConfigurado()).toBe(false);
+            }
+            await expect(emailService.enviarVerificacion(datos)).resolves.toBe(false);
+        });
+
+        it("reutiliza el transporte SMTP y usa conexión segura en el puerto 465", async () => {
+            let servicio;
+            let mailer;
+            jest.isolateModules(() => {
+                require("../config").smtpPort = 465;
+                mailer = require("nodemailer");
+                mailer.createTransport.mockReturnValue({ sendMail: jest.fn() });
+                servicio = require("../services/emailService");
+            });
+            await servicio.enviarVerificacion(datos);
+            await servicio.enviarVerificacion(datos);
+            expect(mailer.createTransport).toHaveBeenCalledTimes(1);
+            expect(mailer.createTransport.mock.calls[0][0]).toMatchObject({ secure: true, requireTLS: false });
+        });
+
+        describe("con Brevo", () => {
+            beforeEach(() => {
+                config.brevoApiKey = "clave";
+                global.fetch = jest.fn().mockResolvedValue({ ok: true });
+            });
+
+            it("envía por HTTPS con el nombre del remitente", async () => {
+                config.smtpFrom = '"SmartTrip Equipo" <hola@smarttrip.com>';
+                await expect(emailService.enviarVerificacion(datos)).resolves.toBe(true);
+                const cuerpo = JSON.parse(fetch.mock.calls[0][1].body);
+                expect(cuerpo.sender).toEqual({ name: "SmartTrip Equipo", email: "hola@smarttrip.com" });
+                expect(cuerpo.to).toEqual([{ email: "ana@mail.com" }]);
+                expect(sendMailMock).not.toHaveBeenCalled();
+            });
+
+            it("usa SmartTrip como nombre si el remitente no lo trae", async () => {
+                config.smtpFrom = "<hola@smarttrip.com>";
+                await emailService.enviarVerificacion(datos);
+                expect(JSON.parse(fetch.mock.calls[0][1].body).sender).toEqual({ name: "SmartTrip", email: "hola@smarttrip.com" });
+                config.smtpFrom = " hola@smarttrip.com ";
+                await emailService.enviarVerificacion(datos);
+                expect(JSON.parse(fetch.mock.calls[1][1].body).sender).toEqual({ name: "SmartTrip", email: "hola@smarttrip.com" });
+            });
+
+            it("informa si Brevo no responde o devuelve un error", async () => {
+                fetch.mockRejectedValueOnce(new Error("timeout"));
+                await expect(emailService.enviarVerificacion(datos)).rejects.toThrow("No se pudo conectar con Brevo: timeout");
+                fetch.mockResolvedValueOnce({ ok: false, status: 401, text: async () => "clave inválida" });
+                await expect(emailService.enviarVerificacion(datos)).rejects.toThrow("Brevo respondió HTTP 401: clave inválida");
+            });
+        });
+    });
 });

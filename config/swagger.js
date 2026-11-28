@@ -2,9 +2,9 @@ const swaggerJsdoc = require("swagger-jsdoc");
 const { TIPOS: TIPOS_TRANSPORTE } = require("../services/transportes");
 
 const idPath = [{ name: "id", in: "path", required: true, description: "Identificador del viaje.", schema: { type: "string" }, example: "1" }];
-const jsonBody = (schema, example) => ({
+const jsonBody = (schema) => ({
     required: true,
-    content: { "application/json": { schema: { $ref: `#/components/schemas/${schema}` }, ...(example ? { example } : {}) } }
+    content: { "application/json": { schema: { $ref: `#/components/schemas/${schema}` } } }
 });
 const secured = [{ sessionToken: [] }];
 const ok = (description) => ({ description, content: { "application/json": { schema: { $ref: "#/components/schemas/Mensaje" } } } });

@@ -29,7 +29,7 @@ const distanciaEntre = (a, b) => {
 
 // ---------- Generación de órdenes candidatos ----------
 
-const ordenarPorProximidad = (ciudades, inicio = 0) => {
+const ordenarPorProximidad = (ciudades, inicio) => {
     const restantes = ciudades.filter((_, indice) => indice !== inicio);
     const orden = [ciudades[inicio]];
     while (restantes.length) {

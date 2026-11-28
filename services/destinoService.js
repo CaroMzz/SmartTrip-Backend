@@ -30,8 +30,7 @@ const guardarCache = (clave, valor) => {
 const solicitarPhoton = async (parametros) => {
     const url = new URL(PHOTON_URL);
     for (const [clave, valor] of Object.entries(parametros)) {
-        if (Array.isArray(valor)) valor.forEach((item) => url.searchParams.append(clave, String(item)));
-        else if (valor !== undefined && valor !== null && valor !== "") url.searchParams.set(clave, String(valor));
+        if (valor !== "") url.searchParams.set(clave, String(valor));
     }
     let respuesta;
     try {
@@ -78,14 +77,12 @@ const convertirCiudadPhoton = (feature) => {
     };
 };
 
-const solicitarGeoDb = async (ruta, parametros) => {
+const solicitarGeoDb = async (ruta) => {
     if (!config.geoDbRapidApiKey) {
         throw new AppError(503, "La búsqueda de destinos necesita configurar GEODB_RAPIDAPI_KEY");
     }
     const url = new URL(`${GEO_DB_URL}/${ruta}`);
-    for (const [clave, valor] of Object.entries(parametros)) {
-        if (valor !== undefined && valor !== null && valor !== "") url.searchParams.set(clave, String(valor));
-    }
+    url.searchParams.set("languageCode", "es");
     let respuesta;
     try {
         respuesta = await fetch(url, {
@@ -111,61 +108,12 @@ const solicitarGeoDb = async (ruta, parametros) => {
     }
 };
 
-const buscarGeoDb = async (prefijo, paises = []) => {
-    const consulta = prefijo.trim();
-    const clave = `buscar:${consulta.toLocaleLowerCase("es")}:${paises.join(",")}`;
-    const cacheado = leerCache(clave);
-    if (cacheado) return cacheado;
-
-    const datos = await solicitarGeoDb("cities", {
-        namePrefix: consulta,
-        countryIds: paises.join(","),
-        sort: "-population",
-        limit: 10,
-        languageCode: "es"
-    });
-    const resultados = (datos.data || []).map((ciudad) => ({
-        idExterno: String(ciudad.id),
-        wikiDataId: ciudad.wikiDataId || null,
-        nombre: ciudad.name,
-        pais: ciudad.country,
-        codigoPais: ciudad.countryCode,
-        region: ciudad.region || null,
-        latitud: ciudad.latitude ?? null,
-        longitud: ciudad.longitude ?? null,
-        poblacion: ciudad.population ?? null,
-        fuente: "GeoDB Cities"
-    }));
-    guardarCache(clave, resultados);
-    return resultados;
-};
-
-const listarPaisesGeoDb = async (prefijo) => {
-    const consulta = prefijo.trim();
-    const clave = `paises:${consulta.toLocaleLowerCase("es")}`;
-    const cacheado = leerCache(clave);
-    if (cacheado) return cacheado;
-    const datos = await solicitarGeoDb("countries", {
-        namePrefix: consulta,
-        sort: "name",
-        limit: 15,
-        languageCode: "es"
-    });
-    const resultados = (datos.data || []).map((pais) => ({
-        nombre: pais.name,
-        codigo: pais.code,
-        codigosMoneda: pais.currencyCodes || []
-    }));
-    guardarCache(clave, resultados);
-    return resultados;
-};
-
 // Con menos de estos resultados en el catálogo, la búsqueda se completa con OpenStreetMap (Photon).
 const MIN_RESULTADOS_CATALOGO = 5;
 
 // Ciudades de Photon dentro de los países del catálogo. Cada una queda en caché para validarla
 // al guardar el viaje y para armar su ficha sin repetir la consulta.
-const buscarPhoton = async (consulta, paises = []) => {
+const buscarPhoton = async (consulta, paises) => {
     const clave = `photon:${catalogoDestinos.normalizar(consulta)}:${paises.join(",")}`;
     const cacheado = leerCache(clave);
     if (cacheado) return cacheado;
@@ -222,7 +170,7 @@ const verificarCiudadPorNombre = async (ciudad) => {
 const verificarCiudadExterna = async (ciudad) => {
     const cacheado = leerCache(`lugar:${ciudad.idExterno}`);
     if (cacheado) return cacheado;
-    const coincidencia = /^osm-([NRW])-(d+)$/.exec(ciudad.idExterno || "");
+    const coincidencia = /^osm-([NRW])-(\d+)$/.exec(ciudad.idExterno || "");
     if (!coincidencia) return null;
     const busqueda = await solicitarPhoton({ q: [ciudad.nombre, ciudad.pais].filter(Boolean).join(" "), layer: "city", limit: 10 });
     const feature = (busqueda.features || []).find((item) => String(item.properties?.osm_type) === coincidencia[1]
@@ -265,7 +213,7 @@ const ES_DIVISION = /^(partido|departamento|provincia|municipio|comuna|distrito|
 // Contenido de Wikipedia para un destino externo (RF16). La descripción sale del artículo cuyo título es
 // la ciudad (siguiendo redirecciones) y los atractivos de artículos geolocalizados a menos de 10 km.
 // Una búsqueda de texto libre devolvía artículos no relacionados (por ejemplo «Ferrocarril en Argentina»).
-const buscarAtractivosWiki = async (nombre, pais, latitud = null, longitud = null) => {
+const buscarAtractivosWiki = async (nombre, latitud, longitud) => {
     const comun = { action: "query", prop: "extracts|info|coordinates", exintro: 1, explaintext: 1, inprop: "url", redirects: 1 };
     const conCoordenadas = Number.isFinite(latitud) && Number.isFinite(longitud);
     const [articulo, cercanos] = await Promise.all([
@@ -407,7 +355,7 @@ const obtener = async (id, nombre, pais) => {
             latitude: lugar.latitud, longitude: lugar.longitud, population: lugar.poblacion
         } : null;
     } else {
-        const detalle = await solicitarGeoDb(`cities/${encodeURIComponent(id)}`, { languageCode: "es" });
+        const detalle = await solicitarGeoDb(`cities/${encodeURIComponent(id)}`);
         ciudad = detalle.data;
     }
     if (!ciudad) throw new AppError(404, "No se encontró el destino");
@@ -416,7 +364,7 @@ const obtener = async (id, nombre, pais) => {
     const wikidataId = ciudad.wikiDataId || null;
     const fuenteGeografica = esPhoton ? "Photon / OpenStreetMap" : "GeoDB Cities";
     const [wiki, atractivosWikidata, fotos] = await Promise.all([
-        buscarAtractivosWiki(nombreCiudad, paisCiudad, ciudad.latitude ?? null, ciudad.longitude ?? null),
+        buscarAtractivosWiki(nombreCiudad, ciudad.latitude ?? null, ciudad.longitude ?? null),
         wikidataService.obtenerAtractivos(wikidataId),
         buscarFotosUnsplash(nombreCiudad, paisCiudad)
     ]);

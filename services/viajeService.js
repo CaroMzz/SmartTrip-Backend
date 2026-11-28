@@ -260,9 +260,9 @@ const cambiosRespecto = (actual, nuevo) => ({
     transporte: (actual.transportePreferido || null) !== (nuevo.transportePreferido || null)
 });
 
-const solicitar = (resultado, status = 400) => {
+const solicitar = (resultado) => {
     if (Object.keys(resultado.errores).length) {
-        throw new AppError(status, "Hay errores en los datos enviados", resultado.errores);
+        throw new AppError(400, "Hay errores en los datos enviados", resultado.errores);
     }
     return resultado.resultado;
 };
@@ -309,7 +309,7 @@ const crear = async (usuarioId, datos) => {
         "nombre", "paises", "ciudadesObligatorias", "fechaInicio", "duracionDias",
         "cantidadPersonas", "presupuestoTotal", "moneda", "transportePreferido", "prioridades"
     ]);
-    const normalizados = controlarTransporte(solicitar(datosViaje(datos), 400), datos);
+    const normalizados = controlarTransporte(solicitar(datosViaje(datos)), datos);
     normalizados.ciudades = await verificarCiudadesExternas(normalizados.ciudades);
     const ahora = new Date().toISOString();
     const viaje = await repository.crear({
@@ -331,7 +331,7 @@ const actualizar = async (usuarioId, viajeId, datos) => {
         "nombre", "paises", "ciudadesObligatorias", "fechaInicio", "duracionDias",
         "cantidadPersonas", "presupuestoTotal", "moneda", "transportePreferido", "prioridades"
     ]);
-    const normalizados = controlarTransporte(solicitar(datosViaje(datos, actual), 400), datos);
+    const normalizados = controlarTransporte(solicitar(datosViaje(datos, actual)), datos);
     normalizados.ciudades = await verificarCiudadesExternas(normalizados.ciudades, actual.ciudades);
     const viaje = {
         ...actual,
@@ -354,7 +354,7 @@ const configurar = async (usuarioId, viajeId, datos) => {
         throw new AppError(400, "La configuración contiene campos no permitidos");
     }
     if (!Object.keys(filtrados).length) throw new AppError(400, "Indicá al menos una preferencia para guardar");
-    const normalizados = controlarTransporte(solicitar(datosViaje(filtrados, actual), 400), filtrados);
+    const normalizados = controlarTransporte(solicitar(datosViaje(filtrados, actual)), filtrados);
     const viaje = {
         ...actual,
         ...normalizados,

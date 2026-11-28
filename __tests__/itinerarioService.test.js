@@ -258,4 +258,93 @@ describe("itinerarioService", () => {
             });
         });
     });
+
+    // ── Casos borde agregados para cubrir todas las ramas ──────────────────────
+    describe("generar (casos borde)", () => {
+        const guardarComoVino = () => repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
+
+        it("con más de 7 ciudades usa vecino más cercano y 2-opt, y propone excursiones", async () => {
+            const ciudad = (nombre, pais, latitud, longitud, puntajeTuristico = null, extra = {}) => ({ nombre, pais, latitud, longitud, puntajeTuristico, ...extra });
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                moneda: undefined,
+                duracionDias: 14,
+                prioridades: { ahorro: 20, distancia: 20, atractivos: 20, alojamiento: 10, tren: 20, panoramicas: 10 },
+                ciudades: [
+                    ciudad("Amsterdam", "Paises Bajos", 52.3676, 4.9041, 90, { idExterno: "local-NL-amsterdam" }),
+                    ciudad("Praga", "Republica Checa", 50.0755, 14.4378),
+                    ciudad("Rotterdam", "Paises Bajos", 51.9244, 4.4777, 60),
+                    ciudad("Viena", "Austria", 48.2082, 16.3738, 85),
+                    ciudad("Paris", "Francia", 48.8566, 2.3522),
+                    ciudad("Salzburgo", "Austria", 47.8095, 13.0550, 70),
+                    ciudad("Berlin", "Alemania", 52.5200, 13.4050),
+                    ciudad("Munich", "Alemania", 48.1351, 11.5820, 75),
+                    ciudad("Pueblo", "Paises Bajos", 52.1, 5.1)
+                ]
+            });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(alternativas).toHaveLength(3);
+            expect(alternativas.filter((alt) => alt.recomendada)).toHaveLength(1);
+            const conExcursion = alternativas.find((alt) => alt.calendario.some((dia) => dia.tipo === "excursion"));
+            expect(conExcursion.notas.at(-1)).toMatch(/excursión de día/);
+            expect(conExcursion.tramos.some((tramo) => tramo.tipo === "excursion")).toBe(true);
+            const pueblo = alternativas[0].ciudades.find((item) => item.nombre === "Pueblo");
+            expect(pueblo).toMatchObject({ idExterno: null, puntajeTuristico: 50 });
+            expect(alternativas[0].desglosePuntaje.R).toBeGreaterThan(0);
+        });
+
+        it("en avión con una sola ciudad no hay traslados ni excursiones", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock, transportePreferido: "avion", duracionDias: 3,
+                ciudades: [{ nombre: "Paris", pais: "Francia", latitud: 48.8566, longitud: 2.3522, puntajeTuristico: 90 }]
+            });
+            guardarComoVino();
+            const [alternativa] = await itinerarioService.generar(usuarioId, viajeId);
+            expect(alternativa.tramos).toEqual([]);
+            expect(alternativa.metricas.distanciaTotalKm).toBe(0);
+        });
+
+        it("rechaza un transporte que no une las ciudades", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                ciudades: [
+                    { nombre: "Tokio", pais: "Japon", latitud: 35.6762, longitud: 139.6503 },
+                    { nombre: "Madrid", pais: "Espana", latitud: 40.4168, longitud: -3.7038 }
+                ]
+            });
+            await expect(itinerarioService.generar(usuarioId, viajeId)).rejects.toMatchObject({ status: 422 });
+        });
+
+        it("responde 404 si el viaje desaparece al guardar", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock });
+            repository.guardarItinerarios.mockResolvedValue(null);
+            await expect(itinerarioService.generar(usuarioId, viajeId)).rejects.toMatchObject({ status: 404 });
+        });
+    });
+
+    it("obtenerSeleccionado responde 404 si el viaje no existe", async () => {
+        repository.buscarPorUsuario.mockResolvedValue(null);
+        await expect(itinerarioService.obtenerSeleccionado(usuarioId, viajeId)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it("con dos ciudades en las mismas coordenadas el costo por tramo es 0", async () => {
+        repository.buscarPorUsuario.mockResolvedValue({
+            ...viajeMock,
+            ciudades: [
+                { nombre: "Rotterdam", pais: "Paises Bajos", latitud: 51.9244, longitud: 4.4777 },
+                { nombre: "Rotterdam Centro", pais: "Paises Bajos", latitud: 51.9244, longitud: 4.4777 }
+            ]
+        });
+        repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
+        const [alternativa] = await itinerarioService.generar(usuarioId, viajeId);
+        expect(alternativa.tramos[0]).toMatchObject({ distanciaKm: 0, costoUsd: 0 });
+    });
+
+    it("listar devuelve [] si el viaje no tiene itinerarios cargados", async () => {
+        repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, itinerarios: undefined });
+        await expect(itinerarioService.listar(usuarioId, viajeId)).resolves.toEqual([]);
+    });
 });

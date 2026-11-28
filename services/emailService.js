@@ -40,8 +40,8 @@ const enviarConBrevo = async (mensaje) => {
 };
 
 let transporter;
+// Solo se llama cuando SMTP está configurado: enviarVerificacion ya lo comprobó.
 const obtenerTransporter = () => {
-    if (!smtpConfigurado()) return null;
     if (!transporter) {
         transporter = nodemailer.createTransport({
             host: config.smtpHost,

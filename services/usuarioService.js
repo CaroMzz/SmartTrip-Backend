@@ -17,19 +17,14 @@ const perfilPublico = (usuario) => ({
 const registrarUsuario = async (nombre, correo, contrasena) => {
     const correoNormalizado = correo.trim().toLowerCase();
     const contrasenaHash = await bcrypt.hash(contrasena, config.rondasBcrypt);
-    let usuario;
-    try {
-        usuario = await repository.crearUsuario({
-            nombre: nombre.trim(),
-            correo: correoNormalizado,
-            contrasena_hash: contrasenaHash,
-            correo_verificado_en: null,
-            preferencias: { transportePreferido: null, prioridades: { ahorro: 60, atractivos: 40 } }
-        });
-    } catch (error) {
-        if (error.codigo === "CORREO_DUPLICADO") throw error;
-        throw error;
-    }
+    // Un correo duplicado llega como error con codigo "CORREO_DUPLICADO" y lo traduce el controller.
+    const usuario = await repository.crearUsuario({
+        nombre: nombre.trim(),
+        correo: correoNormalizado,
+        contrasena_hash: contrasenaHash,
+        correo_verificado_en: null,
+        preferencias: { transportePreferido: null, prioridades: { ahorro: 60, atractivos: 40 } }
+    });
 
     const token = randomBytes(32).toString("hex");
     await repository.guardarVerificacion(hashToken(token), {
