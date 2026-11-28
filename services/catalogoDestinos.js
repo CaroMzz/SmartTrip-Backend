@@ -113,10 +113,10 @@ const tramosPanoramicos = new Set([
     ["Zurich", "Ginebra"], ["Munich", "Salzburgo"], ["Salzburgo", "Viena"], ["Praga", "Cesky Krumlov"],
     ["Barcelona", "Niza"], ["Londres", "Edimburgo"], ["Lisboa", "Oporto"], ["Tokio", "Kioto"],
     ["Lima", "Cusco"], ["Ciudad del Cabo", "Johannesburgo"], ["Sidney", "Melbourne"]
-].map((par) => par.map(normalizar).sort().join("|")));
+].map((par) => par.map(normalizar).sort((a, b) => a.localeCompare(b)).join("|")));
 
 const esTramoPanoramico = (origen, destino) =>
-    tramosPanoramicos.has([normalizar(origen), normalizar(destino)].sort().join("|"));
+    tramosPanoramicos.has([normalizar(origen), normalizar(destino)].sort((a, b) => a.localeCompare(b)).join("|"));
 
 module.exports = {
     ciudades, listarPaises, obtenerPais, buscarCiudades, buscarCiudad, obtenerCiudad, normalizar, esTramoPanoramico
