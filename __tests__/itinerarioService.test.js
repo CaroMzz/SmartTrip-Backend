@@ -266,6 +266,35 @@ describe("itinerarioService", () => {
     describe("generar (casos borde)", () => {
         const guardarComoVino = () => repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
 
+        it("sin prioridades guardadas usa las de por defecto", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, prioridades: null });
+            guardarComoVino();
+
+            const [recomendada] = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(recomendada.recomendada).toBe(true);
+            expect(Number.isFinite(recomendada.puntaje)).toBe(true);
+        });
+
+        it("en avión ignora las prioridades de tren y panorámicas y lo avisa", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                transportePreferido: "avion",
+                prioridades: { ahorro: 40, distancia: 0, atractivos: 20, alojamiento: 0, tren: 20, panoramicas: 20 }
+            });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            for (const alternativa of alternativas) {
+                expect(alternativa.desglosePuntaje.R).toBe(0);
+                expect(alternativa.notas).toEqual(expect.arrayContaining([
+                    'Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".',
+                    'Como el viaje es en avión, no se tuvo en cuenta "Priorizar rutas panorámicas".'
+                ]));
+            }
+        });
+
         it("con más de 7 ciudades usa vecino más cercano y 2-opt, y propone excursiones", async () => {
             const ciudad = (nombre, pais, latitud, longitud, puntajeTuristico = null, extra = {}) => ({ nombre, pais, latitud, longitud, puntajeTuristico, ...extra });
             repository.buscarPorUsuario.mockResolvedValue({

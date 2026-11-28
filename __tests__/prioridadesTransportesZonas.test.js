@@ -31,8 +31,33 @@ describe("prioridades", () => {
         expect(prioridades.comoParametros({ ahorro: 10 })).toEqual([10, 0, 40, 0, 0, 0]);
     });
 
-    it("ofrece las etiquetas de cada criterio", () => {
-        expect(prioridades.opciones()).toHaveLength(6);
+    it("ofrece las etiquetas de cada criterio y con qué transportes aplica", () => {
+        const opciones = prioridades.opciones();
+        expect(opciones).toHaveLength(6);
+        expect(opciones.find((o) => o.clave === "tren").aplicaCon).toEqual(["tren"]);
+        expect(opciones.find((o) => o.clave === "panoramicas").aplicaCon).toEqual(["tren", "auto"]);
+        expect(opciones.find((o) => o.clave === "ahorro").aplicaCon).toBeNull();
+    });
+
+    it("deja las prioridades como están si todas aplican con el transporte", () => {
+        const datos = { ahorro: 50, distancia: 0, atractivos: 0, alojamiento: 0, tren: 25, panoramicas: 25 };
+        expect(prioridades.segunTransporte(datos, "tren")).toEqual({ prioridades: datos, ignoradas: [] });
+    });
+
+    it("reparte entre las demás el peso de las que no aplican", () => {
+        const datos = { ahorro: 60, distancia: 0, atractivos: 20, alojamiento: 0, tren: 20, panoramicas: 0 };
+        expect(prioridades.segunTransporte(datos, "avion")).toEqual({
+            prioridades: { ahorro: 75, distancia: 0, atractivos: 25, alojamiento: 0, tren: 0, panoramicas: 0 },
+            ignoradas: ["tren"]
+        });
+    });
+
+    it("usa las prioridades por defecto si todo el peso estaba en las que no aplican", () => {
+        const datos = { ahorro: 0, distancia: 0, atractivos: 0, alojamiento: 0, tren: 50, panoramicas: 50 };
+        expect(prioridades.segunTransporte(datos, "avion")).toEqual({
+            prioridades: prioridades.POR_DEFECTO,
+            ignoradas: ["tren", "panoramicas"]
+        });
     });
 });
 

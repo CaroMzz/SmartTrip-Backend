@@ -230,3 +230,15 @@ test("si ninguna opción entra en el presupuesto, las muestra igual con cuánto 
         assert.match(alternativa.notas[0], /^Supera tu presupuesto de USD 2\.500: le faltan USD [\d.]+\.$/);
     }
 });
+
+test("en avión ignora 'tren sobre avión' y lo avisa en las notas", async () => {
+    viajeGuardado = {
+        ...europa(),
+        transportePreferido: "avion",
+        prioridades: { ahorro: 60, distancia: 0, atractivos: 20, alojamiento: 0, tren: 20, panoramicas: 0 }
+    };
+    for (const alternativa of await itinerarioService.generar("1", "1")) {
+        assert.equal(alternativa.desglosePuntaje.R, 0);
+        assert.ok(alternativa.notas.includes('Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".'));
+    }
+});

@@ -428,7 +428,15 @@ const generar = async (usuarioId, viajeId) => {
             ciudades: sinCoordenadas.map((ciudad) => ciudad.nombre)
         });
     }
-    viaje.prioridades ||= { ...prioridadesUsuario.POR_DEFECTO };
+    // Las prioridades que no aplican con el transporte del viaje (por ejemplo, "tren sobre avión"
+    // viajando en avión) se ignoran y su porcentaje se reparte entre las demás.
+    const { prioridades: aplicables, ignoradas } = prioridadesUsuario.segunTransporte(
+        viaje.prioridades || prioridadesUsuario.POR_DEFECTO, viaje.transportePreferido
+    );
+    viaje.prioridades = aplicables;
+    const etiquetaTransporte = TRANSPORTES[viaje.transportePreferido].etiqueta.toLowerCase();
+    const notasPrioridades = ignoradas.map((clave) =>
+        `Como el viaje es en ${etiquetaTransporte}, no se tuvo en cuenta "${prioridadesUsuario.ETIQUETAS[clave]}".`);
 
     const estrategias = TRANSPORTES[viaje.transportePreferido].excursiones ? [false, true] : [false];
     const candidatos = [];
@@ -451,7 +459,9 @@ const generar = async (usuarioId, viajeId) => {
 
     const alternativas = [];
     for (const { candidato, tipo, titulo } of elegirAlternativas(elegibles, puntajeUsuario)) {
-        alternativas.push(await crearAlternativa(viaje, candidato, tipo, titulo, mejores));
+        const alternativa = await crearAlternativa(viaje, candidato, tipo, titulo, mejores);
+        alternativa.notas.push(...notasPrioridades);
+        alternativas.push(alternativa);
     }
     // La recomendada es la que sigue las prioridades del usuario, que siempre va primera.
     alternativas[0].recomendada = true;

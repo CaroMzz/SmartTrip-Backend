@@ -91,6 +91,17 @@ Si una misma opción es la mejor en más de un sentido, no se repite: se devuelv
 
 En el puntaje P, costo (C), distancia (D), tiempo (T) y cambios de alojamiento (H) se comparan en proporción a la mejor opción: la mejor vale 100 y una opción 5% peor vale cerca de 95. El puntaje turístico (A) y el criterio R ya están en una escala de 0 a 100 y se usan tal cual. `desglosePuntaje` devuelve cada valor.
 
+### Prioridades según el transporte
+
+El itinerario usa un único transporte para todo el viaje, así que dos prioridades solo aplican con algunos transportes:
+
+| Prioridad | Aplica con |
+| --- | --- |
+| `tren` (Priorizar tren sobre avión) | tren |
+| `panoramicas` (Priorizar rutas panorámicas) | tren y auto |
+
+`GET /opciones` lo informa en `criterios[].aplicaCon` (`null` = aplica siempre). El frontend debería desactivar el deslizador que no aplica con el transporte elegido y mostrar al lado, por ejemplo, "No aplica: este viaje es en avión". Si igual llega un porcentaje en una prioridad que no aplica, al generar se ignora: su porcentaje se reparte entre las demás en proporción y cada alternativa lo avisa en `notas` (`Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".`).
+
 ### Presupuesto
 
 Si alguna opción entra en `presupuestoTotal`, solo se ofrecen las que entran. Si ninguna entra, se ofrecen igual y cada alternativa lo indica en `presupuesto`:
