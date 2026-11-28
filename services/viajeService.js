@@ -40,11 +40,12 @@ const normalizarCiudad = (entrada, indice) => {
             ? { ciudad: desdeCatalogo(catalogada, indice) }
             : { ciudad: { idExterno: null, wikiDataId: null, nombre, pais: null, latitud: null, longitud: null, puntajeTuristico: null, orden: indice, externa: true } };
     }
-    if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) return null;
+    const invalida = { error: "Cada ciudad necesita un nombre válido y coordenadas completas o ninguna" };
+    if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) return invalida;
 
     const nombre = typeof entrada.nombre === "string" ? entrada.nombre.trim() : "";
     const pais = typeof entrada.pais === "string" && entrada.pais.trim() ? entrada.pais.trim() : null;
-    if (pais && pais.length > 100) return null;
+    if (pais && pais.length > 100) return invalida;
     const catalogada = catalogoDestinos.buscarCiudad(nombre, pais);
     const latitud = entrada.latitud === undefined || entrada.latitud === null || entrada.latitud === ""
         ? null : Number(entrada.latitud);
@@ -54,7 +55,6 @@ const normalizarCiudad = (entrada, indice) => {
         && Number.isFinite(latitud) && Number.isFinite(longitud)
         && latitud >= -90 && latitud <= 90 && longitud >= -180 && longitud <= 180;
 
-    const invalida = { error: "Cada ciudad necesita un nombre válido y coordenadas completas o ninguna" };
     if (!nombre || nombre.length > 120) return invalida;
     if ((latitud !== null || longitud !== null) && !tieneCoordenadas) return invalida;
     // La API devuelve puntajeTuristico: null en ciudades sin datos del batch; se trata como no enviado.

@@ -110,6 +110,24 @@ describe("viajeService", () => {
             expect(resultado.ciudadesObligatorias[0]).toMatchObject({ nombre: "Paris", idExterno: "local-FR-paris" });
         });
 
+        it.each([
+            [123], [null], [["Paris"]], [{ nombre: "Paris", pais: "a".repeat(101) }]
+        ])("debería responder 400 (no 500) con la ciudad inválida %p", async (ciudad) => {
+            await expect(viajeService.crear(usuarioId, { ...datosValidos, ciudadesObligatorias: [ciudad] })).rejects.toMatchObject({
+                status: 400,
+                detalles: expect.objectContaining({ ciudadesObligatorias: expect.stringContaining("nombre válido") })
+            });
+        });
+
+        it("debería numerar el orden de las ciudades según su posición", async () => {
+            repository.crear.mockImplementation(async (viaje) => ({ ...viaje, id: "viaje-3" }));
+            const resultado = await viajeService.crear(usuarioId, {
+                ...datosValidos,
+                ciudadesObligatorias: ["Madrid", "Paris"]
+            });
+            expect(resultado.ciudadesObligatorias.map((ciudad) => ciudad.orden)).toEqual([0, 1]);
+        });
+
         it("debería fallar si no hay ciudades", async () => {
             await expect(viajeService.crear(usuarioId, { ...datosValidos, ciudadesObligatorias: [] })).rejects.toMatchObject({
                 status: 400,
