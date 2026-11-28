@@ -90,7 +90,7 @@ const validarCiudades = (ciudades) => {
         return { error: "Indicá entre 1 y 20 ciudades obligatorias" };
     }
 
-    const resultados = ciudades.map(normalizarCiudad);
+    const resultados = ciudades.map((ciudad, indice) => normalizarCiudad(ciudad, indice));
     const conError = resultados.find((resultado) => resultado.error);
     if (conError) return { error: conError.error };
     const normalizadas = resultados.map((resultado) => resultado.ciudad);

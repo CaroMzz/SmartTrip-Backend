@@ -5,6 +5,16 @@ const prioridades = require("../services/prioridades");
 const transportes = require("../services/transportes");
 const config = require("../config");
 
+// Equivale a /^[^\s@]+@[^\s@]+\.[^\s@]+$/ pero en tiempo lineal (sin backtracking).
+const esEmailValido = (correo) => {
+    if (/\s/.test(correo)) return false;
+    const arroba = correo.indexOf("@");
+    if (arroba < 1 || arroba !== correo.lastIndexOf("@")) return false;
+    const dominio = correo.slice(arroba + 1);
+    const punto = dominio.indexOf(".", 1);
+    return punto !== -1 && punto < dominio.length - 1;
+};
+
 const cuerpoJson = (req, res) => {
     const datos = req.body;
     if (!datos || typeof datos !== "object" || Array.isArray(datos)) {
@@ -26,7 +36,7 @@ const registrarUsuario = async (req, res) => {
     if (!nombre || nombre.length > 150) {
         errores.nombre = "El nombre es obligatorio y debe tener hasta 150 caracteres";
     }
-    if (!correo || correo.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    if (!correo || correo.length > 320 || !esEmailValido(correo)) {
         errores.email = "Ingresá un email válido de hasta 320 caracteres";
     }
 
@@ -85,7 +95,7 @@ const reenviarVerificacion = async (req, res) => {
     const datos = cuerpoJson(req, res);
     if (!datos) return;
     const correo = typeof datos.email === "string" ? datos.email.trim().toLowerCase() : "";
-    if (!correo || correo.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+    if (!correo || correo.length > 320 || !esEmailValido(correo)) {
         return res.status(400).json({ mensaje: "Ingresá un email válido" });
     }
 
@@ -176,7 +186,7 @@ const actualizarPerfil = async (req, res) => {
     const traeCorreo = Object.hasOwn(datos, "email") || Object.hasOwn(datos, "correo");
     if (traeCorreo) {
         const correo = typeof correoEnviado === "string" ? correoEnviado.trim().toLowerCase() : "";
-        if (!correo || correo.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+        if (!correo || correo.length > 320 || !esEmailValido(correo)) {
             return res.status(400).json({ mensaje: "Ingresá un email válido de hasta 320 caracteres" });
         }
         if (correo !== req.usuario.correo) {

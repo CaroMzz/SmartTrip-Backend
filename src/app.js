@@ -16,6 +16,7 @@ const swaggerUi = require("swagger-ui-express");
 const swaggerSpec = require("../config/swagger");
 
 const app = express();
+app.disable("x-powered-by");
 
 app.use(express.json({ limit: "256kb" }));
 app.get("/api-docs.json", (req, res) => res.json(swaggerSpec));
@@ -76,3 +77,4 @@ app.use((error, req, res, next) => {
 app.listen(config.puerto, config.host, () => {
     console.log(`Servidor ejecutándose en http://${config.host}:${config.puerto}`);
 });
+module.exports = app;

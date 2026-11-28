@@ -38,8 +38,21 @@
     "jest": "^30.5.2"
   },
   "jest": {
-    "roots": [
-      "<rootDir>/__tests__"
+    "testMatch": [
+      "<rootDir>/__tests__/**/*.test.js"
+    ],
+    "collectCoverageFrom": [
+      "config/**/*.js",
+      "controllers/**/*.js",
+      "middlewares/**/*.js",
+      "repositories/**/*.js",
+      "routes/**/*.js",
+      "services/**/*.js",
+      "src/**/*.js"
+    ],
+    "coverageReporters": [
+      "text",
+      "lcov"
     ]
   }
 }
