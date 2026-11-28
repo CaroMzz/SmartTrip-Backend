@@ -251,7 +251,7 @@ const verificarCiudadesExternas = async (ciudades, guardadas = []) => {
 
 // Qué partes del viaje cambian, para no reescribir países, ciudades ni preferencias si siguen iguales.
 const claveRuta = (viaje) => JSON.stringify([
-    [...(viaje.paises || [])].map((pais) => catalogoDestinos.normalizar(pais)).sort(),
+    [...(viaje.paises || [])].map((pais) => catalogoDestinos.normalizar(pais)).sort((a, b) => a.localeCompare(b)),
     (viaje.ciudades || []).map((ciudad) => `${catalogoDestinos.normalizar(ciudad.nombre)}|${catalogoDestinos.normalizar(ciudad.pais)}`)
 ]);
 const cambiosRespecto = (actual, nuevo) => ({
