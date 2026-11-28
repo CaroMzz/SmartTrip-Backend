@@ -110,7 +110,7 @@ describe("itinerarioService", () => {
             });
         });
 
-        it("debería generar alternativas distintas, ordenarlas por puntaje y marcar la recomendada", async () => {
+        it("debería generar alternativas distintas, con la de tus prioridades primera y recomendada", async () => {
             repository.buscarPorUsuario.mockResolvedValue(viajeMock);
             repository.guardarItinerarios.mockImplementation(async (vId, uId, alternativas) => ({
                 ...viajeMock,
@@ -119,16 +119,19 @@ describe("itinerarioService", () => {
 
             const itinerarios = await itinerarioService.generar(usuarioId, viajeId);
 
-            // Con dos ciudades puede haber solo dos recorridos distintos: se ofrecen 2 o 3 alternativas.
-            expect(itinerarios.length).toBeGreaterThanOrEqual(2);
+            // Si una misma opción es la mejor en más de un sentido se muestra una sola vez,
+            // así que puede haber de 1 a 3 alternativas, nunca repetidas.
+            expect(itinerarios.length).toBeGreaterThanOrEqual(1);
             expect(itinerarios.length).toBeLessThanOrEqual(3);
             const tipos = itinerarios.map((i) => i.tipo);
-            expect(tipos).toContain("equilibrada");
+            expect(tipos[0]).toBe("equilibrada");
+            expect(new Set(tipos).size).toBe(tipos.length);
             const puntajes = itinerarios.map((i) => i.puntaje);
             expect(puntajes.every(Number.isFinite)).toBe(true);
-            expect([...puntajes].sort((a, b) => b - a)).toEqual(puntajes);
+            // Ninguna alternativa supera el puntaje de la que sigue tus prioridades.
+            expect(Math.max(...puntajes)).toBe(puntajes[0]);
 
-            // Al menos uno y solo el primero tras ordenar debe ser recomendado
+            // Solo la primera (según tus prioridades) es la recomendada
             const recomendados = itinerarios.filter((i) => i.recomendada === true);
             expect(recomendados).toHaveLength(1);
             expect(itinerarios[0].recomendada).toBe(true);
@@ -263,6 +266,35 @@ describe("itinerarioService", () => {
     describe("generar (casos borde)", () => {
         const guardarComoVino = () => repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
 
+        it("sin prioridades guardadas usa las de por defecto", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, prioridades: null });
+            guardarComoVino();
+
+            const [recomendada] = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(recomendada.recomendada).toBe(true);
+            expect(Number.isFinite(recomendada.puntaje)).toBe(true);
+        });
+
+        it("en avión ignora las prioridades de tren y panorámicas y lo avisa", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                transportePreferido: "avion",
+                prioridades: { ahorro: 40, distancia: 0, atractivos: 20, alojamiento: 0, tren: 20, panoramicas: 20 }
+            });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            for (const alternativa of alternativas) {
+                expect(alternativa.desglosePuntaje.R).toBe(0);
+                expect(alternativa.notas).toEqual(expect.arrayContaining([
+                    'Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".',
+                    'Como el viaje es en avión, no se tuvo en cuenta "Priorizar rutas panorámicas".'
+                ]));
+            }
+        });
+
         it("con más de 7 ciudades usa vecino más cercano y 2-opt, y propone excursiones", async () => {
             const ciudad = (nombre, pais, latitud, longitud, puntajeTuristico = null, extra = {}) => ({ nombre, pais, latitud, longitud, puntajeTuristico, ...extra });
             repository.buscarPorUsuario.mockResolvedValue({
@@ -286,7 +318,7 @@ describe("itinerarioService", () => {
 
             const alternativas = await itinerarioService.generar(usuarioId, viajeId);
 
-            expect(alternativas).toHaveLength(3);
+            expect(alternativas.length).toBeGreaterThanOrEqual(2);
             expect(alternativas.filter((alt) => alt.recomendada)).toHaveLength(1);
             const conExcursion = alternativas.find((alt) => alt.calendario.some((dia) => dia.tipo === "excursion"));
             expect(conExcursion.notas.at(-1)).toMatch(/excursión de día/);

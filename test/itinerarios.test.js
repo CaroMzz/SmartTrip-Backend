@@ -149,3 +149,138 @@ test("en auto, usa la distancia real que devuelve el servicio de rutas", async (
         assert.ok(alternativa.metricas.distanciaTotalKm > 0);
     }
 });
+
+// ---------- Ponderaciones y presupuesto ----------
+
+const europa = () => viajeDePrueba({
+    paises: ["Italia", "Alemania", "Austria"],
+    ciudades: [
+        { ...ciudad("Roma", "Italia", 41.9028, 12.4964), puntajeTuristico: 95, diasSugeridos: 4 },
+        { ...ciudad("Venecia", "Italia", 45.4408, 12.3155), puntajeTuristico: 88, diasSugeridos: 2 },
+        { ...ciudad("Munich", "Alemania", 48.1351, 11.582), puntajeTuristico: 70, diasSugeridos: 2 },
+        { ...ciudad("Salzburgo", "Austria", 47.8095, 13.055), puntajeTuristico: 62, diasSugeridos: 1 },
+        { ...ciudad("Viena", "Austria", 48.2082, 16.3738), puntajeTuristico: 85, diasSugeridos: 3 }
+    ],
+    duracionDias: 14,
+    presupuestoTotal: 4000
+});
+const soloPrioridad = (clave) => ({ ahorro: 0, distancia: 0, atractivos: 0, alojamiento: 0, tren: 0, panoramicas: 0, [clave]: 100 });
+
+test("ninguna alternativa se repite y cada una es la mejor en lo suyo", async () => {
+    viajeGuardado = { ...europa(), prioridades: soloPrioridad("alojamiento") };
+    const alternativas = await itinerarioService.generar("1", "1");
+    const recorridos = alternativas.map((a) => JSON.stringify(a.calendario.map((dia) => dia.ciudad)));
+    assert.equal(new Set(recorridos).size, recorridos.length);
+    assert.equal(alternativas[0].tipo, "equilibrada");
+    assert.equal(alternativas[0].recomendada, true);
+
+    const costos = alternativas.map((a) => a.presupuesto.totalEstimado);
+    const economica = alternativas.find((a) => /más económica/i.test(a.titulo));
+    assert.equal(economica.presupuesto.totalEstimado, Math.min(...costos));
+    const experiencias = alternativas.find((a) => /más experiencias/i.test(a.titulo));
+    assert.equal(experiencias.metricas.puntajeTuristico, Math.max(...alternativas.map((a) => a.metricas.puntajeTuristico)));
+});
+
+test("si una opción es la mejor en todo, se muestra una sola con todos los títulos", async () => {
+    viajeGuardado = { ...europa(), prioridades: soloPrioridad("atractivos") };
+    const alternativas = await itinerarioService.generar("1", "1");
+    assert.equal(alternativas.length, 1);
+    assert.match(alternativas[0].titulo, /Según tus prioridades · también la más económica · también la de más experiencias/);
+});
+
+test("subir la prioridad de ahorro nunca hace más cara la recomendada", async () => {
+    let anterior = Infinity;
+    for (const ahorro of [0, 25, 50, 75, 100]) {
+        viajeGuardado = { ...europa(), prioridades: { ...soloPrioridad("alojamiento"), alojamiento: 100 - ahorro, ahorro } };
+        const [recomendada] = await itinerarioService.generar("1", "1");
+        assert.ok(recomendada.presupuesto.totalEstimado <= anterior, `con ahorro ${ahorro}% salió más cara`);
+        anterior = recomendada.presupuesto.totalEstimado;
+    }
+});
+
+test("subir la prioridad de atractivos nunca baja el puntaje turístico de la recomendada", async () => {
+    let anterior = -Infinity;
+    for (const atractivos of [0, 25, 50, 75, 100]) {
+        viajeGuardado = { ...europa(), prioridades: { ...soloPrioridad("alojamiento"), alojamiento: 100 - atractivos, atractivos } };
+        const [recomendada] = await itinerarioService.generar("1", "1");
+        assert.ok(recomendada.metricas.puntajeTuristico >= anterior, `con atractivos ${atractivos}% bajó el puntaje`);
+        anterior = recomendada.metricas.puntajeTuristico;
+    }
+});
+
+test("si hay opciones dentro del presupuesto, no ofrece las que se pasan", async () => {
+    viajeGuardado = { ...europa(), prioridades: soloPrioridad("atractivos") };
+    const [unica] = await itinerarioService.generar("1", "1");
+    // Un presupuesto que cubre la opción más barata, pero no necesariamente todas.
+    viajeGuardado = { ...europa(), prioridades: soloPrioridad("alojamiento"), presupuestoTotal: unica.presupuesto.totalEstimado };
+    for (const alternativa of await itinerarioService.generar("1", "1")) {
+        assert.equal(alternativa.presupuesto.dentroDelPresupuesto, true);
+        assert.equal(alternativa.presupuesto.faltanteEstimado, 0);
+    }
+});
+
+test("si ninguna opción entra en el presupuesto, las muestra igual con cuánto falta", async () => {
+    viajeGuardado = { ...europa(), prioridades: soloPrioridad("ahorro"), presupuestoTotal: 2500 };
+    const alternativas = await itinerarioService.generar("1", "1");
+    assert.ok(alternativas.length >= 1);
+    for (const alternativa of alternativas) {
+        const { totalEstimado, faltanteEstimado, dentroDelPresupuesto } = alternativa.presupuesto;
+        assert.equal(dentroDelPresupuesto, false);
+        assert.equal(faltanteEstimado, Math.round((totalEstimado - 2500) * 100) / 100);
+        assert.match(alternativa.notas[0], /^Supera tu presupuesto de USD 2\.500: le faltan USD [\d.]+\.$/);
+    }
+});
+
+test("en avión ignora 'tren sobre avión' y lo avisa en las notas", async () => {
+    viajeGuardado = {
+        ...europa(),
+        transportePreferido: "avion",
+        prioridades: { ahorro: 60, distancia: 0, atractivos: 20, alojamiento: 0, tren: 20, panoramicas: 0 }
+    };
+    for (const alternativa of await itinerarioService.generar("1", "1")) {
+        assert.equal(alternativa.desglosePuntaje.R, 0);
+        assert.ok(alternativa.notas.includes('Como el viaje es en avión, no se tuvo en cuenta "Priorizar tren sobre avión".'));
+    }
+});
+
+// ---------- Nivel de precios por país ----------
+
+const parisEspanaLisboa = (prioridades) => viajeDePrueba({
+    paises: ["Francia", "Espana", "Portugal"],
+    ciudades: [
+        { ...ciudad("Paris", "Francia", 48.8566, 2.3522), puntajeTuristico: 98, diasSugeridos: 4 },
+        { ...ciudad("Niza", "Francia", 43.7102, 7.262), puntajeTuristico: 75, diasSugeridos: 2 },
+        { ...ciudad("Barcelona", "Espana", 41.3851, 2.1734), puntajeTuristico: 88, diasSugeridos: 3 },
+        { ...ciudad("Madrid", "Espana", 40.4168, -3.7038), puntajeTuristico: 80, diasSugeridos: 3 },
+        { ...ciudad("Lisboa", "Portugal", 38.7223, -9.1393), puntajeTuristico: 82, diasSugeridos: 3 }
+    ],
+    duracionDias: 14,
+    presupuestoTotal: 8000,
+    prioridades
+});
+
+test("con ciudades caras y baratas, ahorro y atractivos recomiendan itinerarios distintos", async () => {
+    viajeGuardado = parisEspanaLisboa(soloPrioridad("ahorro"));
+    const [porAhorro] = await itinerarioService.generar("1", "1");
+    viajeGuardado = parisEspanaLisboa(soloPrioridad("atractivos"));
+    const [porAtractivos] = await itinerarioService.generar("1", "1");
+
+    assert.ok(porAhorro.presupuesto.totalEstimado < porAtractivos.presupuesto.totalEstimado);
+    assert.ok(porAtractivos.metricas.puntajeTuristico > porAhorro.metricas.puntajeTuristico);
+    const diasEnParis = (alternativa) => alternativa.calendario.filter((dia) => dia.ciudad === "Paris").length;
+    assert.ok(diasEnParis(porAtractivos) > diasEnParis(porAhorro), "priorizando atractivos debería pasar más días en París");
+});
+
+test("el mismo viaje cuesta más en un país caro que en uno barato", async () => {
+    const enPais = (nombre, pais, latitud, longitud, nombre2, latitud2, longitud2) => viajeDePrueba({
+        paises: [pais],
+        ciudades: [ciudad(nombre, pais, latitud, longitud), ciudad(nombre2, pais, latitud2, longitud2)],
+        transportePreferido: "avion",
+        presupuestoTotal: 100000
+    });
+    viajeGuardado = enPais("Zurich", "Suiza", 47.3769, 8.5417, "Ginebra", 46.2044, 6.1432);
+    const [suiza] = await itinerarioService.generar("1", "1");
+    viajeGuardado = enPais("Bangkok", "Tailandia", 13.7563, 100.5018, "Chiang Mai", 18.7883, 98.9853);
+    const [tailandia] = await itinerarioService.generar("1", "1");
+    assert.ok(suiza.presupuesto.categorias.hospedaje > 3 * tailandia.presupuesto.categorias.hospedaje);
+});
