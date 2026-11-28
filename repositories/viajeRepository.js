@@ -177,7 +177,10 @@ const armarItinerario = async (cliente, fila) => {
             totalEstimado: total,
             presupuestoTotal,
             restanteEstimado: Number(fila.presupuesto_restante_usd || 0),
-            porcentajeUsado: Number(fila.porcentaje_usado || 0)
+            porcentajeUsado: Number(fila.porcentaje_usado || 0),
+            // No se guardan aparte: salen del restante (negativo cuando la opción supera el presupuesto).
+            faltanteEstimado: Math.max(0, -Number(fila.presupuesto_restante_usd || 0)),
+            dentroDelPresupuesto: Number(fila.presupuesto_restante_usd || 0) >= 0
         },
         atribucionMapa: fila.atribucion_mapa,
         metodoRuta: fila.metodo_ruta,

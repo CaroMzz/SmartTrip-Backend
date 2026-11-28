@@ -188,36 +188,33 @@ const pesosDesdePrioridades = (p) => ({
     C: p.ahorro, D: p.distancia / 2, T: p.distancia / 2, A: p.atractivos, H: p.alojamiento, R: p.tren + p.panoramicas
 });
 
-// Perfiles fijos usados para ofrecer alternativas contrastantes junto a la del usuario.
-const PERFIL_AHORRO = { C: 60, D: 20, T: 10, A: 0, H: 10, R: 0 };
-const PERFIL_EXPERIENCIAS = { C: 0, D: 0, T: 15, A: 70, H: 15, R: 0 };
-
-const rangos = (candidatos) => {
-    const rango = (campo) => {
-        const valores = candidatos.map((candidato) => candidato.criterios[campo]);
-        return { min: Math.min(...valores), max: Math.max(...valores) };
-    };
+// El mejor valor de cada criterio a minimizar entre todos los candidatos.
+const mejoresValores = (candidatos) => {
+    const minimo = (campo) => Math.min(...candidatos.map((candidato) => candidato.criterios[campo]));
     return {
-        costo: rango("costo"),
-        distanciaKm: rango("distanciaKm"),
-        tiempoHoras: rango("tiempoHoras"),
-        cambiosAlojamiento: rango("cambiosAlojamiento")
+        costo: minimo("costo"),
+        distanciaKm: minimo("distanciaKm"),
+        tiempoHoras: minimo("tiempoHoras"),
+        cambiosAlojamiento: minimo("cambiosAlojamiento")
     };
 };
 
-// Normaliza un criterio a minimizar: 100 para el mejor valor entre los candidatos, 0 para el peor.
-const inverso = (valor, { min, max }) => max === min
-    ? 100
-    : Math.min(100, Math.max(0, (max - valor) / (max - min) * 100));
+// Puntaje de un criterio a minimizar, en proporción al mejor candidato: el mejor vale 100 y los
+// demás bajan según cuánto peores son. Una opción 1% más cara pierde cerca de 1 punto (no 100, como
+// pasaría comparando "del peor al mejor"), así las diferencias mínimas no deciden el itinerario.
+// El +1 evita dividir por cero cuando el mejor valor es 0 (por ejemplo, ningún cambio de alojamiento).
+const proporcional = (valor, mejor) => Math.min(100, 100 * (mejor + 1) / (valor + 1));
 
-const desglose = (criterios, limites, prioridades) => {
+// A (puntaje turístico) y R (aptitud para tren y tramos panorámicos) ya están en una escala real
+// de 0 a 100, así que se usan tal cual.
+const desglose = (criterios, mejores, prioridades) => {
     const pesoR = prioridades.tren + prioridades.panoramicas;
     return {
-        C: inverso(criterios.costo, limites.costo),
-        D: inverso(criterios.distanciaKm, limites.distanciaKm),
-        T: inverso(criterios.tiempoHoras, limites.tiempoHoras),
+        C: proporcional(criterios.costo, mejores.costo),
+        D: proporcional(criterios.distanciaKm, mejores.distanciaKm),
+        T: proporcional(criterios.tiempoHoras, mejores.tiempoHoras),
         A: criterios.puntajeTuristico,
-        H: inverso(criterios.cambiosAlojamiento, limites.cambiosAlojamiento),
+        H: proporcional(criterios.cambiosAlojamiento, mejores.cambiosAlojamiento),
         R: pesoR ? (prioridades.tren * criterios.aptitudTren + prioridades.panoramicas * criterios.panoramico) / pesoR : 0
     };
 };
@@ -229,15 +226,50 @@ const puntuar = (valores, pesos) =>
 const huella = (candidato) => Object.values(candidato.criterios).map((valor) => Math.round(valor)).join(",")
     + "|" + candidato.orden.map((ciudad, i) => `${ciudad.nombre}:${candidato.dias[i]}`).sort().join(",");
 
-// Prefiere un candidato con métricas distintas a las ya elegidas; si no queda ninguno,
-// acepta uno que solo cambie el orden (por ejemplo, empezar por la otra punta).
-const mejorCandidato = (candidatos, puntaje, elegidos) => {
-    const claves = new Set(elegidos.map((candidato) => candidato.clave));
-    const huellas = new Set(elegidos.map(huella));
-    const mejor = (lista) => lista.reduce((actual, candidato) =>
-        !actual || puntaje(candidato) > puntaje(actual) ? candidato : actual, null);
-    const nuevos = candidatos.filter((candidato) => !claves.has(candidato.clave));
-    return mejor(nuevos.filter((candidato) => !huellas.has(huella(candidato)))) || mejor(nuevos);
+// El primero de la lista según los criterios dados, en orden. Si empatan en todos, gana el más
+// barato, después el de menos kilómetros y después el más turístico: así nunca decide el azar.
+const primeroSegun = (candidatos, ...criterios) => {
+    const orden = [
+        ...criterios,
+        (c) => c.criterios.costo,
+        (c) => c.criterios.distanciaKm,
+        (c) => -c.criterios.puntajeTuristico
+    ];
+    const comparar = (a, b) => {
+        for (const valor of orden) {
+            const diferencia = valor(a) - valor(b);
+            if (Math.abs(diferencia) > 1e-9) return diferencia;
+        }
+        return 0;
+    };
+    return candidatos.reduce((mejor, candidato) => (!mejor || comparar(candidato, mejor) < 0 ? candidato : mejor), null);
+};
+
+// Las tres miradas sobre el viaje. Cada una es la mejor en lo suyo de verdad: "Más económica" es la
+// más barata y "Más experiencias" la de mayor puntaje turístico. Si dos coinciden (o solo cambia el
+// sentido del recorrido), se muestra una sola con los dos títulos, en lugar de rellenar con una peor.
+const elegirAlternativas = (candidatos, puntajeUsuario) => {
+    const opciones = [
+        {
+            tipo: "equilibrada", titulo: "Según tus prioridades", tambien: "",
+            candidato: primeroSegun(candidatos, (c) => -puntajeUsuario(c))
+        },
+        {
+            tipo: "mas_ahorro", titulo: "Más económica", tambien: "también la más económica",
+            candidato: primeroSegun(candidatos, (c) => c.criterios.costo, (c) => -puntajeUsuario(c))
+        },
+        {
+            tipo: "mas_experiencias", titulo: "Más experiencias", tambien: "también la de más experiencias",
+            candidato: primeroSegun(candidatos, (c) => -c.criterios.puntajeTuristico, (c) => -puntajeUsuario(c))
+        }
+    ];
+    const elegidas = [];
+    for (const { tambien, ...opcion } of opciones) {
+        const repetida = elegidas.find((elegida) => huella(elegida.candidato) === huella(opcion.candidato));
+        if (repetida) repetida.titulo += ` · ${tambien}`;
+        else elegidas.push(opcion);
+    }
+    return elegidas;
 };
 
 // ---------- Armado de la alternativa final ----------
@@ -285,7 +317,9 @@ const construirCalendario = (viaje, candidato) => {
     return { dias, estadias };
 };
 
-const crearAlternativa = async (viaje, candidato, tipo, titulo, limites) => {
+const formatearUsd = (monto) => `USD ${Math.ceil(monto).toLocaleString("es-AR")}`;
+
+const crearAlternativa = async (viaje, candidato, tipo, titulo, mejores) => {
     const transporte = viaje.transportePreferido;
     // Si el auto es posible lo decide la tabla de zonas (services/zonasTerrestres.js), antes de llegar acá.
     // OpenRouteService solo aporta la distancia y la línea reales; si no responde, si no tiene clave
@@ -306,7 +340,8 @@ const crearAlternativa = async (viaje, candidato, tipo, titulo, limites) => {
         distanciaKm,
         tiempoHoras: tramos.reduce((total, tramo) => total + tramo.tiempoHoras, 0)
     };
-    const valores = desglose(criterios, limites, viaje.prioridades);
+    const valores = desglose(criterios, mejores, viaje.prioridades);
+    const faltante = redondear(Math.max(0, costos.total - viaje.presupuestoTotal));
     const { dias, estadias } = construirCalendario(viaje, candidato);
 
     return {
@@ -344,7 +379,10 @@ const crearAlternativa = async (viaje, candidato, tipo, titulo, limites) => {
             totalEstimado: costos.total,
             presupuestoTotal: viaje.presupuestoTotal,
             restanteEstimado: redondear(viaje.presupuestoTotal - costos.total),
-            porcentajeUsado: Math.round(costos.total / viaje.presupuestoTotal * 100)
+            porcentajeUsado: Math.round(costos.total / viaje.presupuestoTotal * 100),
+            // Cuánto habría que sumar al presupuesto para cubrir esta opción (0 si entra).
+            faltanteEstimado: faltante,
+            dentroDelPresupuesto: faltante === 0
         },
         atribucionMapa: rutaReal
             ? "© openrouteservice.org by HeiGIT | Map data © OpenStreetMap contributors"
@@ -356,6 +394,9 @@ const crearAlternativa = async (viaje, candidato, tipo, titulo, limites) => {
         },
         esEstimacion: true,
         notas: [
+            ...(faltante > 0
+                ? [`Supera tu presupuesto de ${formatearUsd(viaje.presupuestoTotal)}: le faltan ${formatearUsd(faltante)}.`]
+                : []),
             rutaReal
                 ? "Para auto, la distancia y el tiempo siguen una ruta vial de OpenRouteService."
                 : "La distancia une coordenadas en línea aproximada; no es una ruta de navegación.",
@@ -399,23 +440,20 @@ const generar = async (usuarioId, viajeId) => {
         }
     }
 
-    const limites = rangos(candidatos);
-    const puntajeCon = (pesos) => (candidato) => puntuar(desglose(candidato.criterios, limites, viaje.prioridades), pesos);
-    const elegidas = [];
-    for (const [tipo, titulo, pesos] of [
-        ["equilibrada", "Según tus prioridades", pesosDesdePrioridades(viaje.prioridades)],
-        ["mas_ahorro", "Más ahorro", PERFIL_AHORRO],
-        ["mas_experiencias", "Más experiencias", PERFIL_EXPERIENCIAS]
-    ]) {
-        const candidato = mejorCandidato(candidatos, puntajeCon(pesos), elegidas.map((item) => item.candidato));
-        if (candidato) elegidas.push({ candidato, tipo, titulo });
-    }
+    // Presupuesto: si alguna opción entra, se descartan las que se pasan. Si ninguna entra, se muestran
+    // igual y cada una informa cuánto le falta al presupuesto (presupuesto.faltanteEstimado).
+    const dentroDelPresupuesto = candidatos.filter((candidato) => candidato.criterios.costo <= viaje.presupuestoTotal);
+    const elegibles = dentroDelPresupuesto.length ? dentroDelPresupuesto : candidatos;
+
+    const mejores = mejoresValores(elegibles);
+    const pesosUsuario = pesosDesdePrioridades(viaje.prioridades);
+    const puntajeUsuario = (candidato) => puntuar(desglose(candidato.criterios, mejores, viaje.prioridades), pesosUsuario);
 
     const alternativas = [];
-    for (const { candidato, tipo, titulo } of elegidas) {
-        alternativas.push(await crearAlternativa(viaje, candidato, tipo, titulo, limites));
+    for (const { candidato, tipo, titulo } of elegirAlternativas(elegibles, puntajeUsuario)) {
+        alternativas.push(await crearAlternativa(viaje, candidato, tipo, titulo, mejores));
     }
-    alternativas.sort((a, b) => b.puntaje - a.puntaje);
+    // La recomendada es la que sigue las prioridades del usuario, que siempre va primera.
     alternativas[0].recomendada = true;
 
     const guardado = await repository.guardarItinerarios(viajeId, usuarioId, alternativas);

@@ -77,6 +77,36 @@ Elegir un transporte que no está en la lista, al crear, editar o configurar el 
 | Ver calendario | `GET /viajes/:id/calendario` | `{ "calendario": [], "ciudades": [] }` |
 | Ver presupuesto | `GET /viajes/:id/presupuesto` | `{ "presupuesto": {}, "esEstimacion": true }` |
 
+### Cómo se eligen las alternativas
+
+Se generan hasta tres alternativas, cada una la mejor en lo suyo:
+
+| `tipo` | `titulo` | Cómo se elige |
+| --- | --- | --- |
+| `equilibrada` | Según tus prioridades | Mayor puntaje P con los pesos del usuario. Siempre va primera y es la `recomendada`. |
+| `mas_ahorro` | Más económica | Menor costo estimado. |
+| `mas_experiencias` | Más experiencias | Mayor puntaje turístico. |
+
+Si una misma opción es la mejor en más de un sentido, no se repite: se devuelve una sola con los títulos juntos (por ejemplo, `"Según tus prioridades · también la más económica"`). Por eso la lista puede tener 1, 2 o 3 alternativas. A igual puntaje gana la más barata, después la de menos kilómetros y después la más turística.
+
+En el puntaje P, costo (C), distancia (D), tiempo (T) y cambios de alojamiento (H) se comparan en proporción a la mejor opción: la mejor vale 100 y una opción 5% peor vale cerca de 95. El puntaje turístico (A) y el criterio R ya están en una escala de 0 a 100 y se usan tal cual. `desglosePuntaje` devuelve cada valor.
+
+### Presupuesto
+
+Si alguna opción entra en `presupuestoTotal`, solo se ofrecen las que entran. Si ninguna entra, se ofrecen igual y cada alternativa lo indica en `presupuesto`:
+
+```json
+{
+  "totalEstimado": 3147.93,
+  "presupuestoTotal": 2500,
+  "restanteEstimado": -647.93,
+  "faltanteEstimado": 647.93,
+  "dentroDelPresupuesto": false
+}
+```
+
+Además, la primera nota de la alternativa lo explica: `"Supera tu presupuesto de USD 2.500: le faltan USD 648."`. El frontend puede mostrar `faltanteEstimado` al lado de cada opción.
+
 Para elegir una alternativa:
 
 ```json
