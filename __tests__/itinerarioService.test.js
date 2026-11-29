@@ -294,6 +294,26 @@ describe("itinerarioService", () => {
             expect(turisticos[2]).toBe(Math.max(...turisticos));
         });
 
+        it("con dos ciudades y dos días ofrece también el recorrido en sentido inverso", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, duracionDias: 2, transportePreferido: "avion" });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(alternativas).toHaveLength(2);
+            expect(alternativas[1]).toMatchObject({ tipo: "sentido_inverso", titulo: "El mismo recorrido en sentido inverso" });
+            expect(alternativas[1].calendario[0].ciudad).not.toBe(alternativas[0].calendario[0].ciudad);
+        });
+
+        it("con una sola ciudad no hay sentido inverso que ofrecer", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock, transportePreferido: "avion", ciudades: [viajeMock.ciudades[0]]
+            });
+            guardarComoVino();
+
+            expect(await itinerarioService.generar(usuarioId, viajeId)).toHaveLength(1);
+        });
+
         it("sin prioridades guardadas usa las de por defecto", async () => {
             repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, prioridades: null });
             guardarComoVino();

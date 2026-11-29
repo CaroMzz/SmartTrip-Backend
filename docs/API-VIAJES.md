@@ -89,7 +89,7 @@ Se generan tres alternativas distintas entre sí (dos recorridos espejados cuent
 
 Los títulos son honestos: "Más económica" solo aparece si es la más barata de todas. Si esa ya salió como primera opción, la primera lo dice (`"Según tus prioridades · también la más económica"`) y la segunda se llama "Otra opción económica". Lo mismo con "Más experiencias". El frontend debería mostrar el `titulo` que manda el backend.
 
-Si un viaje chico tiene menos de tres opciones distintas (por ejemplo, dos ciudades en avión), se suman variantes que pasan un día de una ciudad a otra. Solo un viaje sin nada para variar (una ciudad en avión) devuelve menos de tres. A igual puntaje gana la más barata, después la de menos kilómetros y después la más turística.
+Si un viaje chico tiene menos de tres opciones distintas (por ejemplo, dos ciudades en avión), se suman variantes que pasan un día de una ciudad a otra. Si aun así queda una sola opción y el viaje tiene más de una ciudad (por ejemplo, dos ciudades en dos días), se agrega el mismo recorrido en sentido inverso, con `tipo: "sentido_inverso"` y título "El mismo recorrido en sentido inverso". Así hay siempre entre 2 y 3 alternativas; solo un viaje de una única ciudad devuelve una. A igual puntaje gana la más barata, después la de menos kilómetros y después la más turística.
 
 En el puntaje P, costo (C), distancia (D), tiempo (T) y cambios de alojamiento (H) se comparan en proporción a la mejor opción: la mejor vale 100 y una opción 5% peor vale cerca de 95. El puntaje turístico (A) y el criterio R ya están en una escala de 0 a 100 y se usan tal cual. `desglosePuntaje` devuelve cada valor.
 

@@ -295,7 +295,14 @@ const elegirAlternativas = (candidatos, puntajeUsuario) => {
         { tipo: "mas_experiencias", titulo: "Otra opción con más experiencias", candidato: elegir(porTurismo, porPrioridades) }
     ].filter((opcion) => opcion.candidato);
 
-    for (const opcion of opciones) {
+    // Si solo hay una opción pero el viaje tiene más de una ciudad, se ofrece el mismo recorrido en el
+    // sentido inverso (empezar por la otra punta), así el usuario siempre tiene al menos dos para elegir.
+    const principal = opciones[0].candidato;
+    const inverso = opciones.length === 1 && candidatos.find((c) =>
+        c.orden.length > 1 && c.orden[0].nombre !== principal.orden[0].nombre);
+    if (inverso) opciones.push({ tipo: "sentido_inverso", titulo: "El mismo recorrido en sentido inverso", candidato: inverso });
+
+    for (const opcion of opciones.filter((item) => item.tipo !== "sentido_inverso")) {
         const marca = huella(opcion.candidato);
         if (opcion.tipo === "mas_ahorro" && marca === masEconomica) opcion.titulo = "Más económica";
         if (opcion.tipo === "mas_experiencias" && marca === masTuristica) opcion.titulo = "Más experiencias";

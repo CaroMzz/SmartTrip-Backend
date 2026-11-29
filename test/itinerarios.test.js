@@ -305,3 +305,23 @@ test("el mismo viaje cuesta más en un país caro que en uno barato", async () =
     const [tailandia] = await itinerarioService.generar("1", "1");
     assert.ok(suiza.presupuesto.categorias.hospedaje > 3 * tailandia.presupuesto.categorias.hospedaje);
 });
+
+test("con más de una ciudad siempre hay al menos dos opciones, aunque sea el recorrido al revés", async () => {
+    viajeGuardado = viajeDePrueba({
+        paises: ["Espana"],
+        ciudades: [ciudad("Madrid", "Espana", 40.4168, -3.7038), ciudad("Barcelona", "Espana", 41.3851, 2.1734)],
+        transportePreferido: "avion",
+        duracionDias: 2
+    });
+    const alternativas = await itinerarioService.generar("1", "1");
+    assert.equal(alternativas.length, 2);
+    assert.equal(alternativas[1].titulo, "El mismo recorrido en sentido inverso");
+    assert.notEqual(alternativas[0].calendario[0].ciudad, alternativas[1].calendario[0].ciudad);
+});
+
+test("con una sola ciudad hay una sola opción, porque no hay nada para variar", async () => {
+    viajeGuardado = viajeDePrueba({
+        paises: ["Espana"], ciudades: [ciudad("Madrid", "Espana", 40.4168, -3.7038)], transportePreferido: "avion", duracionDias: 4
+    });
+    assert.equal((await itinerarioService.generar("1", "1")).length, 1);
+});
