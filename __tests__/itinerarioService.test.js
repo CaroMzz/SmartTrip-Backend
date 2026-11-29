@@ -266,6 +266,54 @@ describe("itinerarioService", () => {
     describe("generar (casos borde)", () => {
         const guardarComoVino = () => repository.guardarItinerarios.mockImplementation(async (id, usuario, itinerarios) => ({ itinerarios }));
 
+        it("ofrece tres opciones distintas con títulos que dicen si son las mejores de todas", async () => {
+            const ciudad = (nombre, pais, latitud, longitud, puntajeTuristico, diasSugeridos) => ({ nombre, pais, latitud, longitud, puntajeTuristico, diasSugeridos });
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock,
+                duracionDias: 14,
+                presupuestoTotal: 8000,
+                paises: ["Francia", "Espana", "Portugal"],
+                ciudades: [
+                    ciudad("Paris", "Francia", 48.8566, 2.3522, 98, 4),
+                    ciudad("Niza", "Francia", 43.7102, 7.262, 75, 2),
+                    ciudad("Barcelona", "Espana", 41.3851, 2.1734, 88, 3),
+                    ciudad("Madrid", "Espana", 40.4168, -3.7038, 80, 3),
+                    ciudad("Lisboa", "Portugal", 38.7223, -9.1393, 82, 3)
+                ]
+            });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(alternativas.map((alt) => alt.titulo)).toEqual([
+                "Según tus prioridades · también la más económica",
+                "Otra opción económica",
+                "Más experiencias"
+            ]);
+            const turisticos = alternativas.map((alt) => alt.metricas.puntajeTuristico);
+            expect(turisticos[2]).toBe(Math.max(...turisticos));
+        });
+
+        it("con dos ciudades y dos días ofrece también el recorrido en sentido inverso", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, duracionDias: 2, transportePreferido: "avion" });
+            guardarComoVino();
+
+            const alternativas = await itinerarioService.generar(usuarioId, viajeId);
+
+            expect(alternativas).toHaveLength(2);
+            expect(alternativas[1]).toMatchObject({ tipo: "sentido_inverso", titulo: "El mismo recorrido en sentido inverso" });
+            expect(alternativas[1].calendario[0].ciudad).not.toBe(alternativas[0].calendario[0].ciudad);
+        });
+
+        it("con una sola ciudad no hay sentido inverso que ofrecer", async () => {
+            repository.buscarPorUsuario.mockResolvedValue({
+                ...viajeMock, transportePreferido: "avion", ciudades: [viajeMock.ciudades[0]]
+            });
+            guardarComoVino();
+
+            expect(await itinerarioService.generar(usuarioId, viajeId)).toHaveLength(1);
+        });
+
         it("sin prioridades guardadas usa las de por defecto", async () => {
             repository.buscarPorUsuario.mockResolvedValue({ ...viajeMock, prioridades: null });
             guardarComoVino();
