@@ -169,23 +169,44 @@ const soloPrioridad = (clave) => ({ ahorro: 0, distancia: 0, atractivos: 0, aloj
 test("ninguna alternativa se repite y cada una es la mejor en lo suyo", async () => {
     viajeGuardado = { ...europa(), prioridades: soloPrioridad("alojamiento") };
     const alternativas = await itinerarioService.generar("1", "1");
-    const recorridos = alternativas.map((a) => JSON.stringify(a.calendario.map((dia) => dia.ciudad)));
-    assert.equal(new Set(recorridos).size, recorridos.length);
+    // Distintas = cambia algo del viaje: el día a día, dónde se duerme o lo que cuesta.
+    const viajes = alternativas.map((a) => JSON.stringify([
+        a.calendario.map((dia) => `${dia.ciudad}/${dia.alojamiento}`), a.presupuesto.totalEstimado
+    ]));
+    assert.equal(alternativas.length, 3);
+    assert.equal(new Set(viajes).size, 3);
     assert.equal(alternativas[0].tipo, "equilibrada");
     assert.equal(alternativas[0].recomendada, true);
 
+    // Los títulos "Más económica" / "también la más económica" solo van en la más barata de todas.
     const costos = alternativas.map((a) => a.presupuesto.totalEstimado);
-    const economica = alternativas.find((a) => /más económica/i.test(a.titulo));
+    const economica = alternativas.find((a) => /(^|también la )más económica/i.test(a.titulo));
     assert.equal(economica.presupuesto.totalEstimado, Math.min(...costos));
-    const experiencias = alternativas.find((a) => /más experiencias/i.test(a.titulo));
+    const experiencias = alternativas.find((a) => /(^|también la de )más experiencias/i.test(a.titulo));
     assert.equal(experiencias.metricas.puntajeTuristico, Math.max(...alternativas.map((a) => a.metricas.puntajeTuristico)));
 });
 
-test("si una opción es la mejor en todo, se muestra una sola con todos los títulos", async () => {
+test("si una opción es la mejor en todo, igual ofrece otras dos para elegir", async () => {
     viajeGuardado = { ...europa(), prioridades: soloPrioridad("atractivos") };
     const alternativas = await itinerarioService.generar("1", "1");
-    assert.equal(alternativas.length, 1);
+    assert.equal(alternativas.length, 3);
     assert.match(alternativas[0].titulo, /Según tus prioridades · también la más económica · también la de más experiencias/);
+    assert.equal(alternativas[1].titulo, "Otra opción económica");
+    assert.equal(alternativas[2].titulo, "Otra opción con más experiencias");
+});
+
+test("con dos ciudades en avión también ofrece tres opciones", async () => {
+    viajeGuardado = viajeDePrueba({
+        paises: ["Colombia", "Peru"],
+        ciudades: [ciudad("Medellin", "Colombia", 6.2442, -75.5812), ciudad("Lima", "Peru", -12.0464, -77.0428)],
+        transportePreferido: "avion",
+        duracionDias: 8,
+        presupuestoTotal: 500,
+        prioridades: { ...soloPrioridad("alojamiento"), alojamiento: 59, distancia: 41 }
+    });
+    const alternativas = await itinerarioService.generar("1", "1");
+    assert.equal(alternativas.length, 3);
+    assert.equal(alternativas.filter((a) => a.recomendada).length, 1);
 });
 
 test("subir la prioridad de ahorro nunca hace más cara la recomendada", async () => {

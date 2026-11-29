@@ -166,13 +166,25 @@ const calcularCostos = (viaje, distanciaKm, { orden, dias, alojamientos }) => {
     return { categorias, total };
 };
 
+// Para cada candidato, las versiones que pasan un día de una ciudad a otra (cada ciudad sigue con al
+// menos uno). Con una sola ciudad no hay variantes.
+const variantesDeUnDia = (viaje, candidatos) => candidatos.flatMap((candidato) =>
+    candidato.orden.flatMap((_, desde) => candidato.orden.map((__, hacia) => {
+        if (desde === hacia || candidato.dias[desde] < 2) return null;
+        const dias = candidato.dias.slice();
+        dias[desde]--;
+        dias[hacia]++;
+        return evaluarCandidato(viaje, candidato.orden, candidato.conExcursiones, "ajuste", dias);
+    })).filter(Boolean));
+
 const porcentaje = (tramos, condicion) => tramos.length
     ? tramos.filter(condicion).length / tramos.length * 100
     : 100;
 
-const evaluarCandidato = (viaje, orden, conExcursiones, reparto) => {
+// `diasFijos` permite evaluar un reparto armado a mano (las variantes de un día, en generar).
+const evaluarCandidato = (viaje, orden, conExcursiones, reparto, diasFijos = null) => {
     const { tramos, alojamientos } = armarTramos(orden, viaje.transportePreferido, conExcursiones);
-    const dias = repartirDias(viaje.duracionDias, orden, pesoDias(reparto));
+    const dias = diasFijos || repartirDias(viaje.duracionDias, orden, pesoDias(reparto));
     const distanciaKm = tramos.reduce((total, tramo) => total + tramo.distanciaKm, 0);
     return {
         orden, dias, tramos, alojamientos, conExcursiones, reparto,
@@ -256,31 +268,41 @@ const primeroSegun = (candidatos, ...criterios) => {
     return candidatos.reduce((mejor, candidato) => (!mejor || comparar(candidato, mejor) < 0 ? candidato : mejor), null);
 };
 
-// Las tres miradas sobre el viaje. Cada una es la mejor en lo suyo de verdad: "Más económica" es la
-// más barata y "Más experiencias" la de mayor puntaje turístico. Si dos coinciden (o solo cambia el
-// sentido del recorrido), se muestra una sola con los dos títulos, en lugar de rellenar con una peor.
+// Las tres opciones que se le ofrecen al usuario, siempre distintas entre sí (dos recorridos
+// espejados cuentan como el mismo), para que elija él:
+//   1. Según tus prioridades: el mayor puntaje P.
+//   2. La más barata de las que quedan.
+//   3. La de mayor puntaje turístico de las que quedan.
+// Los títulos son honestos: "Más económica" solo si es la más barata de todas; si esa ya salió como
+// opción 1, la 2 se llama "Otra opción económica" y la 1 lo dice ("· también la más económica").
+// Lo mismo con "Más experiencias". Solo hay menos de 3 si el viaje no tiene 3 opciones distintas.
 const elegirAlternativas = (candidatos, puntajeUsuario) => {
+    const porPrioridades = (c) => -puntajeUsuario(c);
+    const porCosto = (c) => c.criterios.costo;
+    const porTurismo = (c) => -c.criterios.puntajeTuristico;
+    const masEconomica = huella(primeroSegun(candidatos, porCosto, porPrioridades));
+    const masTuristica = huella(primeroSegun(candidatos, porTurismo, porPrioridades));
+
+    const usadas = new Set();
+    const elegir = (...criterios) => {
+        const candidato = primeroSegun(candidatos.filter((c) => !usadas.has(huella(c))), ...criterios);
+        if (candidato) usadas.add(huella(candidato));
+        return candidato;
+    };
     const opciones = [
-        {
-            tipo: "equilibrada", titulo: "Según tus prioridades", tambien: "",
-            candidato: primeroSegun(candidatos, (c) => -puntajeUsuario(c))
-        },
-        {
-            tipo: "mas_ahorro", titulo: "Más económica", tambien: "también la más económica",
-            candidato: primeroSegun(candidatos, (c) => c.criterios.costo, (c) => -puntajeUsuario(c))
-        },
-        {
-            tipo: "mas_experiencias", titulo: "Más experiencias", tambien: "también la de más experiencias",
-            candidato: primeroSegun(candidatos, (c) => -c.criterios.puntajeTuristico, (c) => -puntajeUsuario(c))
-        }
-    ];
-    const elegidas = [];
-    for (const { tambien, ...opcion } of opciones) {
-        const repetida = elegidas.find((elegida) => huella(elegida.candidato) === huella(opcion.candidato));
-        if (repetida) repetida.titulo += ` · ${tambien}`;
-        else elegidas.push(opcion);
+        { tipo: "equilibrada", titulo: "Según tus prioridades", candidato: elegir(porPrioridades) },
+        { tipo: "mas_ahorro", titulo: "Otra opción económica", candidato: elegir(porCosto, porPrioridades) },
+        { tipo: "mas_experiencias", titulo: "Otra opción con más experiencias", candidato: elegir(porTurismo, porPrioridades) }
+    ].filter((opcion) => opcion.candidato);
+
+    for (const opcion of opciones) {
+        const marca = huella(opcion.candidato);
+        if (opcion.tipo === "mas_ahorro" && marca === masEconomica) opcion.titulo = "Más económica";
+        if (opcion.tipo === "mas_experiencias" && marca === masTuristica) opcion.titulo = "Más experiencias";
+        if (opcion.tipo !== "mas_ahorro" && marca === masEconomica) opcion.titulo += " · también la más económica";
+        if (opcion.tipo !== "mas_experiencias" && marca === masTuristica) opcion.titulo += " · también la de más experiencias";
     }
-    return elegidas;
+    return opciones;
 };
 
 // ---------- Armado de la alternativa final ----------
@@ -459,6 +481,9 @@ const generar = async (usuarioId, viajeId) => {
             }
         }
     }
+    // Un viaje chico (por ejemplo, dos ciudades en avión) puede tener menos de tres opciones distintas.
+    // Para que el usuario tenga para elegir, se suman variantes que pasan un día de una ciudad a otra.
+    if (new Set(candidatos.map(huella)).size < 3) candidatos.push(...variantesDeUnDia(viaje, candidatos));
 
     // Presupuesto: si alguna opción entra, se descartan las que se pasan. Si ninguna entra, se muestran
     // igual y cada una informa cuánto le falta al presupuesto (presupuesto.faltanteEstimado).
